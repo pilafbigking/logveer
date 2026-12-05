@@ -7,8 +7,10 @@
 //! 1. **Tokenise + mask.** A message is split on whitespace (first
 //!    [`MAX_TOKENS`] tokens). Tokens that look like variables (numbers, hex,
 //!    ids, durations) become `<*>`; `key=value` tokens with a variable value
-//!    become `key=<*>`. Masking happens before clustering, so PIDs, ports and
-//!    timestamps inside messages never split templates.
+//!    become `key=<*>`. Inside structured tokens with a real word, variable
+//!    runs are masked one by one (`fd/107` -> `fd/<*>`). Masking happens
+//!    before clustering, so PIDs, ports and timestamps inside messages never
+//!    split templates.
 //! 2. **Tree lookup.** Candidates are the clusters with the same token count
 //!    and the same first `depth - 2` (masked) tokens, found through one hash.
 //! 3. **Similarity.** Share of positions that agree (a template `<*>` agrees
@@ -24,6 +26,7 @@
 //!    look like drift.
 
 use crate::TemplateAssigner;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 
@@ -267,7 +270,22 @@ fn render(tpl: &[TTok]) -> String {
 impl TemplateAssigner for Drain {
     fn assign(&mut self, file_idx: usize, message: &str) -> u32 {
         let raw: Vec<&str> = message.split_ascii_whitespace().take(MAX_TOKENS).collect();
-        let toks: Vec<MTok<'_>> = raw.iter().map(|t| mask(t)).collect();
+        // Rewritten tokens only (rare): no allocation for most messages.
+        let mut shaped: Vec<(usize, String)> = Vec::new();
+        for (i, t) in raw.iter().enumerate() {
+            if let Cow::Owned(o) = shape(t) {
+                shaped.push((i, o));
+            }
+        }
+        let mut next = shaped.iter().peekable();
+        let toks: Vec<MTok<'_>> = raw
+            .iter()
+            .enumerate()
+            .map(|(i, t)| match next.next_if(|(j, _)| *j == i) {
+                Some((_, o)) => mask(o),
+                None => mask(t),
+            })
+            .collect();
         let key = self.leaf_key(&toks);
 
         let mut best: Option<(u32, f32)> = None;
@@ -364,6 +382,64 @@ fn mask(tok: &str) -> MTok<'_> {
     } else {
         MTok::Lit(tok)
     }
+}
+
+/// Masks variable parts *inside* a structured token:
+/// `readlink(/proc/self/fd/107)` -> `readlink(/proc/self/fd/<*>)`,
+/// `[VRI[Main]@8a1c5b8#0]` -> `[VRI[Main]@<*>#<*>]`. Applies when the token
+/// has a real word (3+ letters, digit-free, one outside a-f) next to runs
+/// with digits; each run is then judged on its own with [`is_variable`].
+/// Deciding per run keeps such tokens stable across runs, where the
+/// whole-token digit ratio would flip between `<*>` and a literal.
+/// `key=value` tokens, `wlan0` and `sha256sum` are left alone.
+fn shape(tok: &str) -> Cow<'_, str> {
+    let b = tok.as_bytes();
+    if !b.iter().any(u8::is_ascii_digit) || key_of(tok).is_some() {
+        return Cow::Borrowed(tok);
+    }
+    // Pass 1 (cheap): a real word and more than one run?
+    let (mut runs, mut word, mut i) = (0, false, 0);
+    while i < b.len() {
+        if !b[i].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let (mut digit, mut non_hex) = (false, false);
+        while i < b.len() && b[i].is_ascii_alphanumeric() {
+            digit |= b[i].is_ascii_digit();
+            non_hex |= !b[i].is_ascii_hexdigit();
+            i += 1;
+        }
+        runs += 1;
+        word |= i - start >= 3 && !digit && non_hex;
+    }
+    if runs < 2 || !word {
+        return Cow::Borrowed(tok);
+    }
+    // Pass 2: replace variable runs.
+    let mut out = String::with_capacity(tok.len());
+    let (mut done, mut i) = (0, 0);
+    while i < b.len() {
+        if !b[i].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        if b[start..i].iter().any(u8::is_ascii_digit) && is_variable(&tok[start..i]) {
+            out.push_str(&tok[done..start]);
+            out.push_str("<*>");
+            done = i;
+        }
+    }
+    if done == 0 {
+        return Cow::Borrowed(tok);
+    }
+    out.push_str(&tok[done..]);
+    Cow::Owned(out)
 }
 
 /// Numbers, hex, ids, durations, IPs, version-like strings with digits.
@@ -568,6 +644,37 @@ mod tests {
 
     fn d() -> Drain {
         Drain::new(DrainConfig::default())
+    }
+
+    #[test]
+    fn masks_digits_inside_words() {
+        let mut dr = d();
+        let a = dr.assign(
+            0,
+            "readlink(/proc/self/fd/107) failed: Operation not permitted",
+        );
+        let b = dr.assign(
+            1,
+            "readlink(/proc/self/fd/135) failed: Operation not permitted",
+        );
+        assert_eq!(a, b);
+        assert_eq!(
+            dr.template_pattern(a),
+            "readlink(/proc/self/fd/<*>) failed: Operation not permitted"
+        );
+        let c = dr.assign(0, "[VRI[Main]@8a1c5b8#0](f:0,a:0) first frame");
+        let e = dr.assign(1, "[VRI[Main]@b83e734#1](f:0,a:2) first frame");
+        assert_eq!(c, e);
+        assert_eq!(
+            dr.template_pattern(c),
+            "[VRI[Main]@<*>#<*>](f:<*>,a:<*>) first frame"
+        );
+        // Node names: `NA` is too short to count as a word.
+        let n1 = dr.assign(0, "R02-M1-NA-C:J12-U11 node up");
+        let n2 = dr.assign(0, "R17-M0-N4-C:J03-U01 node up");
+        assert_eq!(n1, n2);
+        let w = dr.assign(0, "sha256sum of wlan0 ok");
+        assert_eq!(dr.template_pattern(w), "sha256sum of wlan0 ok");
     }
 
     #[test]

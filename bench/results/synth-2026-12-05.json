@@ -9,7 +9,7 @@
   "stall_found": 1.0,
   "fp_items_mean": 0.0,
   "fp_timing_mean": 0.0,
-  "elapsed_ms_median": 260,
+  "elapsed_ms_median": 289,
   "rows": [
     {
       "seed": 1,
@@ -19,8 +19,8 @@
       "stall_found": true,
       "fp_items": 0,
       "fp_timing": 0,
-      "elapsed_ms": 263,
-      "wall_ms": 272
+      "elapsed_ms": 288,
+      "wall_ms": 297
     },
     {
       "seed": 2,
@@ -30,8 +30,8 @@
       "stall_found": true,
       "fp_items": 0,
       "fp_timing": 0,
-      "elapsed_ms": 258,
-      "wall_ms": 266
+      "elapsed_ms": 290,
+      "wall_ms": 299
     },
     {
       "seed": 3,
@@ -41,8 +41,8 @@
       "stall_found": true,
       "fp_items": 0,
       "fp_timing": 0,
-      "elapsed_ms": 260,
-      "wall_ms": 269
+      "elapsed_ms": 287,
+      "wall_ms": 295
     },
     {
       "seed": 4,
@@ -52,8 +52,8 @@
       "stall_found": true,
       "fp_items": 0,
       "fp_timing": 0,
-      "elapsed_ms": 261,
-      "wall_ms": 269
+      "elapsed_ms": 294,
+      "wall_ms": 304
     },
     {
       "seed": 5,
@@ -63,8 +63,8 @@
       "stall_found": true,
       "fp_items": 0,
       "fp_timing": 0,
-      "elapsed_ms": 259,
-      "wall_ms": 268
+      "elapsed_ms": 289,
+      "wall_ms": 298
     }
   ]
 }
