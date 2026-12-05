@@ -337,6 +337,7 @@ impl TemplateAssigner for Drain {
         let slots = &mut c.stats[file_idx];
         for (pos, (t, r)) in toks.iter().zip(&raw).enumerate() {
             let value_src = match t {
+                MTok::Wild if label_before(&raw, pos).is_some_and(is_counter_label) => continue,
                 MTok::Wild => *r,
                 MTok::KeyWild(k) => {
                     if is_id_key(k) {
@@ -465,7 +466,11 @@ fn is_variable(tok: &str) -> bool {
     }
     // Long hex runs (hashes, addresses) even when letters dominate.
     let hex = b.iter().filter(|c| c.is_ascii_hexdigit()).count();
-    hex >= 8 && hex * 10 >= b.len() * 8
+    if hex >= 8 && hex * 10 >= b.len() * 8 {
+        return true;
+    }
+    // Short pure-hex ids such as `a2f3fc` (object ids in Android logs).
+    b.len() >= 6 && digits >= 2 && hex == b.len()
 }
 
 /// Leading number with an optional short unit: `42`, `-3.5`, `120ms`, `98%`.
@@ -498,6 +503,57 @@ fn parse_number(tok: &str) -> Option<f64> {
         return None;
     }
     t[..i].trim_end_matches('.').parse().ok()
+}
+
+/// The label in front of a bare value: `hash: 123` -> `hash`,
+/// `frameNr = 5` -> `frameNr`. None when the previous token is no label.
+fn label_before<'a>(raw: &[&'a str], pos: usize) -> Option<&'a str> {
+    let prev = *raw.get(pos.checked_sub(1)?)?;
+    let label = if prev == "=" || prev == ":" {
+        *raw.get(pos.checked_sub(2)?)?
+    } else {
+        prev.strip_suffix(':').or_else(|| prev.strip_suffix('='))?
+    };
+    (!label.is_empty()).then_some(label)
+}
+
+/// Labels of values that identify or count rather than measure: hashes,
+/// sequence and frame numbers, ids. Their "drift" between runs is noise.
+/// Narrower than [`is_id_key`]: a bare `time: 300` is a duration here.
+fn is_counter_label(k: &str) -> bool {
+    let k = k
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "hash"
+            | "seq"
+            | "id"
+            | "pid"
+            | "tid"
+            | "uid"
+            | "port"
+            | "addr"
+            | "address"
+            | "handle"
+            | "serial"
+            | "token"
+            | "nonce"
+            | "frame"
+            | "index"
+            | "idx"
+    ) || [
+        "hash",
+        "hashcode",
+        "nr",
+        "seq",
+        "id",
+        "serial",
+        "frameno",
+        "framenumber",
+    ]
+    .iter()
+    .any(|s| k.ends_with(s))
 }
 
 fn is_id_key(k: &str) -> bool {
@@ -673,6 +729,9 @@ mod tests {
         let n1 = dr.assign(0, "R02-M1-NA-C:J12-U11 node up");
         let n2 = dr.assign(0, "R17-M0-N4-C:J03-U01 node up");
         assert_eq!(n1, n2);
+        let x = dr.assign(0, "Input channel constructed: 'a2f3fc ', fd=7");
+        let y = dr.assign(1, "Input channel constructed: '9be01d ', fd=9");
+        assert_eq!(x, y, "short hex object ids are variables");
         let w = dr.assign(0, "sha256sum of wlan0 ok");
         assert_eq!(dr.template_pattern(w), "sha256sum of wlan0 ok");
     }
@@ -763,6 +822,12 @@ mod tests {
         assert_eq!(s0[3].max, 30.0);
         assert_eq!(dr.numeric_stats(t, 1)[3].mean(), 900.0);
         assert!(dr.numeric_stats(t, 7).is_empty());
+        // Hashes and counters behind a label are not measurements.
+        let h = dr.assign(0, "Intent hash: 238928761 frameNr = 42 took 12 ms");
+        let st = dr.numeric_stats(h, 0);
+        assert_eq!(st.get(2).map_or(0, |s| s.count), 0, "hash");
+        assert_eq!(st.get(5).map_or(0, |s| s.count), 0, "frameNr");
+        assert_eq!(st[7].count, 1, "duration");
     }
 
     #[test]

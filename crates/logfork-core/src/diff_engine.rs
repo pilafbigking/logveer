@@ -408,6 +408,9 @@ fn nth_in_range(f: &IndexedLogFile, t: u32, (s, e): EntryRange, k: usize) -> Opt
     pos.get(lo + k).copied().filter(|&p| p < e)
 }
 
+/// Baseline value count up to which a slot counts as a small sample.
+const FEW_VALUES: u64 = 5;
+
 fn numeric_drifts(
     drain: &Drain,
     t: u32,
@@ -432,7 +435,20 @@ fn numeric_drifts(
         }
         let (gm, bm) = (g.mean(), b.mean());
         let drift = (bm - gm) / gm.abs().max(1.0);
-        if drift.abs() > ratio && (bm > g.max || bm < g.min) {
+        let outside = bm > g.max || bm < g.min;
+        // Few baseline values that already disagree say little about the
+        // normal spread (frame times, startup ms): then ask for a jump twice
+        // as large that also lands at least one baseline range away. A value
+        // that is the same in every baseline (`state=4`) needs no margin.
+        let range = g.max - g.min;
+        let few_and_varied = g.count <= FEW_VALUES && range > 0.0;
+        // Few values spread wider than their own mean are ids (object
+        // hashes), not measurements, and never drift.
+        let far = !few_and_varied
+            || (drift.abs() >= 2.0 * ratio
+                && (bm - g.max).max(g.min - bm) >= range
+                && range <= gm.abs());
+        if drift.abs() > ratio && outside && far {
             out.push(NumericDrift {
                 slot_index: pos,
                 good_mean: gm,
@@ -656,6 +672,53 @@ mod tests {
         assert_eq!(cat("handshake"), Some(DiffCategory::FreqDrop));
         // No OnlyInBad here, so divergence comes from the spike.
         assert!(s.first_divergence_bad_entry.is_some());
+    }
+
+    #[test]
+    fn few_varied_values_need_a_clear_jump() {
+        // One value per run: the baselines disagree (60 vs 70 ms), so a bad
+        // 104 ms is within normal variation; a state that is always 4 and
+        // becomes 1 is a real change.
+        let mut d = drain();
+        let one = |ms: i64, state: i64| -> Vec<(Option<i64>, Option<String>, String)> {
+            vec![
+                (Some(0), Some("ui".into()), format!("startup took {ms} ms")),
+                (
+                    Some(10),
+                    Some("net".into()),
+                    format!("set connection state {state}"),
+                ),
+            ]
+        };
+        let g0 = file(&mut d, 0, &one(60, 4));
+        let g1 = file(&mut d, 1, &one(70, 4));
+        let b = file(&mut d, 2, &one(104, 1));
+        let s = diff(&[g0, g1], &b, &d, &DiffConfig::default());
+        let pats: Vec<_> = s
+            .items
+            .iter()
+            .map(|i| i.template.pattern.as_str())
+            .collect();
+        assert_eq!(pats, ["set connection state <*>"], "{pats:?}");
+        // A jump far outside the baseline range still counts.
+        let mut d = drain();
+        let g0 = file(&mut d, 0, &one(60, 4));
+        let g1 = file(&mut d, 1, &one(70, 4));
+        let b = file(&mut d, 2, &one(400, 4));
+        let s = diff(&[g0, g1], &b, &d, &DiffConfig::default());
+        assert_eq!(s.items.len(), 1);
+        assert!(s.items[0].template.pattern.starts_with("startup took"));
+        // Object hashes: three runs, three unrelated values.
+        let mut d = drain();
+        let h = |v: i64| vec![(Some(0), Some("sv".into()), format!("{v} window lost"))];
+        let g0 = file(&mut d, 0, &h(88_447_009));
+        let g1 = file(&mut d, 1, &h(1_444_246));
+        let b = file(&mut d, 2, &h(229_848_741));
+        assert!(
+            diff(&[g0, g1], &b, &d, &DiffConfig::default())
+                .items
+                .is_empty()
+        );
     }
 
     #[test]

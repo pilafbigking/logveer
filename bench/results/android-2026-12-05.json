@@ -26,9 +26,9 @@
           "hit5": true,
           "hit10": true,
           "prec10": 0.4,
-          "flagged": 230,
-          "wall_ms": 209,
-          "rss_mb": 14.6
+          "flagged": 219,
+          "wall_ms": 349,
+          "rss_mb": 14.2
         },
         "logjuicer": {
           "first_line": 3,
@@ -40,8 +40,8 @@
           "hit10": false,
           "prec10": 0.0,
           "flagged": 136,
-          "wall_ms": 272,
-          "rss_mb": 34.1
+          "wall_ms": 267,
+          "rss_mb": 28.8
         }
       },
       {
@@ -58,9 +58,9 @@
           "hit5": false,
           "hit10": false,
           "prec10": 0.0,
-          "flagged": 187,
-          "wall_ms": 76,
-          "rss_mb": 14.6
+          "flagged": 183,
+          "wall_ms": 56,
+          "rss_mb": 14.3
         },
         "logjuicer": {
           "first_line": 2,
@@ -72,25 +72,25 @@
           "hit10": false,
           "prec10": 0.0,
           "flagged": 113,
-          "wall_ms": 247,
-          "rss_mb": 28.7
+          "wall_ms": 228,
+          "rss_mb": 27.3
         }
       }
     ],
     "good_vs_good": [
       {
         "bad": "good0.log",
-        "logfork_items": 428,
+        "logfork_items": 415,
         "logjuicer_lines": 572
       },
       {
         "bad": "good1.log",
-        "logfork_items": 69,
+        "logfork_items": 55,
         "logjuicer_lines": 18
       },
       {
         "bad": "good2.log",
-        "logfork_items": 172,
+        "logfork_items": 151,
         "logjuicer_lines": 153
       }
     ]
@@ -111,9 +111,9 @@
           "hit5": true,
           "hit10": true,
           "prec10": 0.3,
-          "flagged": 15,
-          "wall_ms": 46,
-          "rss_mb": 11.7
+          "flagged": 13,
+          "wall_ms": 41,
+          "rss_mb": 12.1
         },
         "logjuicer": {
           "first_line": 144,
@@ -125,7 +125,7 @@
           "hit10": true,
           "prec10": 0.75,
           "flagged": 4,
-          "wall_ms": 54,
+          "wall_ms": 58,
           "rss_mb": 16.6
         }
       },
@@ -143,9 +143,9 @@
           "hit5": true,
           "hit10": true,
           "prec10": 0.4,
-          "flagged": 18,
-          "wall_ms": 42,
-          "rss_mb": 12.0
+          "flagged": 16,
+          "wall_ms": 36,
+          "rss_mb": 11.7
         },
         "logjuicer": {
           "first_line": 144,
@@ -157,25 +157,25 @@
           "hit10": true,
           "prec10": 0.667,
           "flagged": 6,
-          "wall_ms": 57,
-          "rss_mb": 16.6
+          "wall_ms": 44,
+          "rss_mb": 16.5
         }
       }
     ],
     "good_vs_good": [
       {
         "bad": "good0.log",
-        "logfork_items": 8,
+        "logfork_items": 4,
         "logjuicer_lines": 5
       },
       {
         "bad": "good1.log",
-        "logfork_items": 4,
+        "logfork_items": 2,
         "logjuicer_lines": 0
       },
       {
         "bad": "good2.log",
-        "logfork_items": 2,
+        "logfork_items": 1,
         "logjuicer_lines": 0
       }
     ]
