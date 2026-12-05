@@ -165,8 +165,11 @@ fn stream_reader(r: &mut impl Read, builder: &mut Builder<'_>) -> Result<u64> {
     let mut start = 0usize; // first unconsumed byte in buf
     let mut eof = filled < buf.len();
     loop {
-        for nl in memchr::memchr_iter(b'\n', &buf[start..filled]) {
-            let end = start + nl;
+        // `nl` is relative to the slice start, which must stay fixed while
+        // `start` advances line by line.
+        let slice_start = start;
+        for nl in memchr::memchr_iter(b'\n', &buf[slice_start..filled]) {
+            let end = slice_start + nl;
             builder.push_line(base + start as u64, &buf[start..end])?;
             start = end + 1;
         }
