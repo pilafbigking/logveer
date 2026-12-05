@@ -1,0 +1,4 @@
+target/
+/Logfork Master Plan.md
+.DS_Store
+*.log.tmp

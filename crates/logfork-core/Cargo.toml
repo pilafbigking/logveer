@@ -1,0 +1,22 @@
+[package]
+name = "logfork-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Exposes `testutil` helpers to other crates' tests.
+testutil = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+memchr.workspace = true
+regex.workspace = true
+flate2.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
