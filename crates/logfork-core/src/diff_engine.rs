@@ -1,8 +1,40 @@
 //! Global semantic diff (1 vs N golden baseline), numeric drift, first
 //! divergence point and timing regressions. Owner: wave 1 module B.
+//!
+//! # Rules
+//!
+//! Counts are compared as *rates* (occurrences per entry), so a bad log that
+//! stops early is not reported as "everything dropped".
+//!
+//! | Category | When |
+//! | :--- | :--- |
+//! | `OnlyInBad` | template never seen in any baseline |
+//! | `OnlyInGood` | seen in a strict majority of baselines, never in the bad file (a template seen in only a minority is baseline noise and ignored) |
+//! | `FreqSpike` | bad rate ≥ `freq_ratio` × mean baseline rate, above every baseline, and ≥ 3 occurrences |
+//! | `FreqDrop` | bad rate ≤ mean / `freq_ratio`, below every baseline, and ≥ 3 occurrences expected |
+//! | `NumericDrift` | otherwise normal, but some numeric slot's bad mean moved by more than `numeric_drift_ratio` (relative) and left the baseline's min..max range |
+//!
+//! `Normal` templates are not listed in `items`.
+//!
+//! **Severity** = category base × 1.5 if the pattern reads like an error ×
+//! proximity bonus (up to 2×) for templates whose first bad occurrence is
+//! near the first divergence point.
+//!
+//! **First divergence** = first bad entry of a non-muted `OnlyInBad`
+//! template; if there is none, the earliest point where a `FreqSpike`
+//! template exceeds the most any baseline produced (scaled to length).
+//!
+//! **Timing**: for each module (thread / tag), consecutive entries A → B form
+//! a transition; its delay is compared between baselines and the bad file,
+//! by mean and by worst case. Transitions absent from the baselines are left
+//! to the template categories.
 
-use crate::drain::Drain;
-use crate::models::{DiffSummary, EntryRange, IndexedLogFile, LocalDiffResult};
+use crate::drain::{Drain, SlotStats};
+use crate::models::{
+    DiffCategory, DiffSummary, EntryRange, IndexedLogFile, LocalDiffResult, LogTemplate,
+    NumericDrift, TemplateDiffItem, TimingAnomaly,
+};
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Clone)]
 pub struct DiffConfig {
@@ -16,6 +48,8 @@ pub struct DiffConfig {
     /// Bad/good duration ratio above which a consecutive template pair is a
     /// timing anomaly.
     pub timing_ratio: f32,
+    /// A timing anomaly must also be slower by at least this many ms.
+    pub timing_min_delta_ms: i64,
     /// Templates the user muted as noise.
     pub muted_templates: Vec<u32>,
 }
@@ -27,10 +61,14 @@ impl Default for DiffConfig {
             freq_ratio: 3.0,
             numeric_drift_ratio: 0.5,
             timing_ratio: 3.0,
+            timing_min_delta_ms: 50,
             muted_templates: Vec::new(),
         }
     }
 }
+
+/// Max timing anomalies reported.
+const MAX_TIMING: usize = 200;
 
 /// Diff one bad file against N good baselines. `good[i]` was indexed with
 /// `file_idx = i`, `bad` with `file_idx = good.len()`, all through `drain`.
@@ -41,11 +79,32 @@ pub fn diff(
     drain: &Drain,
     config: &DiffConfig,
 ) -> DiffSummary {
-    let _ = (good, bad, drain, config);
-    todo!("module B: global diff")
+    let goods: Vec<(usize, &IndexedLogFile, EntryRange)> = good
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (i, f, (0, f.entry_templates.len())))
+        .collect();
+    let r = analyze(
+        &goods,
+        bad,
+        (0, bad.entry_templates.len()),
+        Some(good.len()),
+        drain,
+        config,
+    );
+    DiffSummary {
+        good_metas: good.iter().map(|f| f.meta.clone()).collect(),
+        bad_meta: bad.meta.clone(),
+        elapsed_ms: 0,
+        total_templates: drain.template_count(),
+        first_divergence_bad_entry: r.first_divergence,
+        items: r.items,
+        timing_anomalies: r.timing,
+    }
 }
 
 /// Diff a range of one good file against a range of the bad file.
+/// Numeric drift is not computed for ranges (Drain keeps file-level stats).
 pub fn diff_ranges(
     good: &IndexedLogFile,
     good_file_idx: usize,
@@ -55,14 +114,721 @@ pub fn diff_ranges(
     drain: &Drain,
     config: &DiffConfig,
 ) -> LocalDiffResult {
-    let _ = (
-        good,
-        good_file_idx,
-        good_range,
+    let good_range = clamp(good_range, good);
+    let bad_range = clamp(bad_range, bad);
+    let r = analyze(
+        &[(good_file_idx, good, good_range)],
         bad,
         bad_range,
+        None,
         drain,
         config,
     );
-    todo!("module B: local diff")
+    LocalDiffResult {
+        good_file_idx,
+        good_range,
+        bad_range,
+        good_duration_ms: duration(good, good_range),
+        bad_duration_ms: duration(bad, bad_range),
+        items: r.items,
+        timing_anomalies: r.timing,
+    }
+}
+
+fn clamp((s, e): EntryRange, f: &IndexedLogFile) -> EntryRange {
+    let n = f.entry_templates.len();
+    let e = e.min(n);
+    (s.min(e), e)
+}
+
+fn duration(f: &IndexedLogFile, (s, e): EntryRange) -> Option<i64> {
+    let ts = &f.entry_timestamps[s..e];
+    let first = ts.iter().flatten().next()?;
+    let last = ts.iter().rev().flatten().next()?;
+    Some(last - first)
+}
+
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct TplCount {
+    count: usize,
+    first: usize,
+    samples: Vec<usize>,
+}
+
+struct Side {
+    file_idx: usize,
+    range: EntryRange,
+    counts: HashMap<u32, TplCount>,
+    pairs: HashMap<(u32, u32), PairAgg>,
+}
+
+impl Side {
+    fn entries(&self) -> usize {
+        (self.range.1 - self.range.0).max(1)
+    }
+    fn count(&self, t: u32) -> usize {
+        self.counts.get(&t).map_or(0, |c| c.count)
+    }
+    fn rate(&self, t: u32) -> f64 {
+        self.count(t) as f64 / self.entries() as f64
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PairAgg {
+    count: u64,
+    sum: i64,
+    max: i64,
+    max_pair: (usize, usize),
+}
+
+fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: usize) -> Side {
+    let mut counts: HashMap<u32, TplCount> = HashMap::new();
+    let mut pairs: HashMap<(u32, u32), PairAgg> = HashMap::new();
+    let mut prev: HashMap<Option<&str>, (u32, usize, i64)> = HashMap::new();
+    for i in range.0..range.1 {
+        let t = file.entry_templates[i];
+        let c = counts.entry(t).or_insert_with(|| TplCount {
+            first: i,
+            ..Default::default()
+        });
+        c.count += 1;
+        if c.samples.len() < max_samples {
+            c.samples.push(i);
+        }
+        let Some(ts) = file.entry_timestamps[i] else {
+            continue;
+        };
+        let module = file.entry_modules.get(i).and_then(|m| m.as_deref());
+        if let Some(&(pt, pe, pts)) = prev.get(&module) {
+            let d = ts - pts;
+            if d >= 0 {
+                let a = pairs.entry((pt, t)).or_insert(PairAgg {
+                    count: 0,
+                    sum: 0,
+                    max: i64::MIN,
+                    max_pair: (pe, i),
+                });
+                a.count += 1;
+                a.sum += d;
+                if d > a.max {
+                    a.max = d;
+                    a.max_pair = (pe, i);
+                }
+            }
+        }
+        prev.insert(module, (t, i, ts));
+    }
+    Side {
+        file_idx,
+        range,
+        counts,
+        pairs,
+    }
+}
+
+struct Analysis {
+    items: Vec<TemplateDiffItem>,
+    first_divergence: Option<usize>,
+    timing: Vec<TimingAnomaly>,
+}
+
+fn analyze(
+    goods: &[(usize, &IndexedLogFile, EntryRange)],
+    bad_file: &IndexedLogFile,
+    bad_range: EntryRange,
+    bad_file_idx: Option<usize>,
+    drain: &Drain,
+    cfg: &DiffConfig,
+) -> Analysis {
+    let goods: Vec<Side> = goods
+        .iter()
+        .map(|&(fi, f, r)| scan(fi, f, r, cfg.max_samples))
+        .collect();
+    let bad = scan(usize::MAX, bad_file, bad_range, cfg.max_samples);
+    let n = goods.len().max(1);
+    let muted: BTreeSet<u32> = cfg.muted_templates.iter().copied().collect();
+    let freq = cfg.freq_ratio.max(1.0) as f64;
+
+    let mut tids: BTreeSet<u32> = bad.counts.keys().copied().collect();
+    for g in &goods {
+        tids.extend(g.counts.keys().copied());
+    }
+
+    struct Pending {
+        template: LogTemplate,
+        category: DiffCategory,
+        base: f32,
+    }
+    let mut pending: Vec<Pending> = Vec::new();
+    let mut first_div: Option<usize> = None;
+    let mut spike_div: Option<usize> = None;
+
+    for t in tids {
+        if muted.contains(&t) {
+            continue;
+        }
+        let bad_count = bad.count(t);
+        let good_count: usize = goods.iter().map(|g| g.count(t)).sum();
+        let coverage = goods.iter().filter(|g| g.count(t) > 0).count();
+        let rates: Vec<f64> = goods.iter().map(|g| g.rate(t)).collect();
+        let mean_rate = rates.iter().sum::<f64>() / n as f64;
+        let max_rate = rates.iter().copied().fold(0.0, f64::max);
+        let min_rate = rates.iter().copied().fold(f64::INFINITY, f64::min);
+        let bad_rate = bad.rate(t);
+
+        let drifts = match bad_file_idx {
+            Some(bi) if bad_count > 0 && good_count > 0 => {
+                numeric_drifts(drain, t, &goods, bi, cfg.numeric_drift_ratio)
+            }
+            _ => Vec::new(),
+        };
+
+        let (category, base) = if bad_count > 0 && good_count == 0 {
+            (
+                DiffCategory::OnlyInBad,
+                8.0 + 0.3 * (1.0 + bad_count as f32).ln(),
+            )
+        } else if bad_count == 0 && good_count > 0 {
+            if coverage * 2 > goods.len() {
+                (DiffCategory::OnlyInGood, 6.0 * coverage as f32 / n as f32)
+            } else {
+                continue;
+            }
+        } else {
+            let ratio = bad_rate / mean_rate.max(f64::MIN_POSITIVE);
+            let expected = mean_rate * bad.entries() as f64;
+            if ratio >= freq && bad_rate > max_rate && bad_count >= 3 {
+                let r = ratio.min(1024.0) as f32;
+                (DiffCategory::FreqSpike, 3.0 + r.log2())
+            } else if ratio <= 1.0 / freq && bad_rate < min_rate && expected >= 3.0 {
+                let r = (1.0 / ratio.max(1.0 / 1024.0)) as f32;
+                (DiffCategory::FreqDrop, 2.0 + r.log2())
+            } else if !drifts.is_empty() {
+                let m = drifts
+                    .iter()
+                    .map(|d| d.drift_ratio.abs())
+                    .fold(0.0, f64::max)
+                    .min(20.0) as f32;
+                (DiffCategory::NumericDrift, 2.0 + m / 4.0)
+            } else {
+                continue;
+            }
+        };
+
+        let bad_tc = bad.counts.get(&t);
+        if category == DiffCategory::OnlyInBad
+            && let Some(c) = bad_tc
+        {
+            first_div = Some(first_div.map_or(c.first, |d: usize| d.min(c.first)));
+        }
+        if category == DiffCategory::FreqSpike {
+            // Occurrence number at which the bad file exceeds every baseline.
+            let allowed = goods
+                .iter()
+                .map(|g| g.rate(t) * bad.entries() as f64)
+                .fold(0.0, f64::max)
+                .ceil() as usize;
+            if let Some(pos) = nth_in_range(bad_file, t, bad_range, allowed) {
+                spike_div = Some(spike_div.map_or(pos, |d: usize| d.min(pos)));
+            }
+        }
+
+        let mut sample_good = Vec::new();
+        let mut first_good = None;
+        for g in &goods {
+            if let Some(c) = g.counts.get(&t) {
+                if first_good.is_none() {
+                    first_good = Some((g.file_idx, c.first));
+                }
+                for &e in &c.samples {
+                    if sample_good.len() < cfg.max_samples {
+                        sample_good.push((g.file_idx, e));
+                    }
+                }
+            }
+        }
+        pending.push(Pending {
+            template: LogTemplate {
+                template_id: t,
+                pattern: drain.template_pattern(t).to_owned(),
+                good_count,
+                good_file_coverage: coverage,
+                good_total_files: goods.len(),
+                bad_count,
+                first_good_entry: first_good,
+                first_bad_entry: bad_tc.map(|c| c.first),
+                sample_good_entries: sample_good,
+                sample_bad_entries: bad_tc.map(|c| c.samples.clone()).unwrap_or_default(),
+                numeric_drifts: drifts,
+            },
+            category,
+            base,
+        });
+    }
+
+    let first_divergence = first_div.or(spike_div);
+    let mut items: Vec<TemplateDiffItem> = pending
+        .into_iter()
+        .map(|p| {
+            let mut s = p.base;
+            if looks_like_error(&p.template.pattern) {
+                s *= 1.5;
+            }
+            if let (Some(d), Some(f)) = (first_divergence, p.template.first_bad_entry) {
+                s *= 1.0 + 1.0 / (1.0 + f.abs_diff(d) as f32 / 50.0);
+            }
+            TemplateDiffItem {
+                template: p.template,
+                category: p.category,
+                severity_score: s,
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.severity_score
+            .total_cmp(&a.severity_score)
+            .then(a.template.template_id.cmp(&b.template.template_id))
+    });
+
+    let timing = timing_anomalies(&goods, &bad, drain, cfg, &muted);
+    Analysis {
+        items,
+        first_divergence,
+        timing,
+    }
+}
+
+/// Entry index of the `k`-th (0-based) occurrence of `t` inside `range`.
+fn nth_in_range(f: &IndexedLogFile, t: u32, (s, e): EntryRange, k: usize) -> Option<usize> {
+    let pos = f.template_index.get(&t)?;
+    let lo = pos.partition_point(|&p| p < s);
+    pos.get(lo + k).copied().filter(|&p| p < e)
+}
+
+fn numeric_drifts(
+    drain: &Drain,
+    t: u32,
+    goods: &[Side],
+    bad_idx: usize,
+    ratio: f64,
+) -> Vec<NumericDrift> {
+    let bad = drain.numeric_stats(t, bad_idx);
+    let mut out = Vec::new();
+    for (pos, b) in bad.iter().enumerate() {
+        if b.count == 0 {
+            continue;
+        }
+        let mut g = SlotStats::default();
+        for side in goods {
+            if let Some(s) = drain.numeric_stats(t, side.file_idx).get(pos) {
+                g.merge(s);
+            }
+        }
+        if g.count == 0 {
+            continue;
+        }
+        let (gm, bm) = (g.mean(), b.mean());
+        let drift = (bm - gm) / gm.abs().max(1.0);
+        if drift.abs() > ratio && (bm > g.max || bm < g.min) {
+            out.push(NumericDrift {
+                slot_index: pos,
+                good_mean: gm,
+                bad_mean: bm,
+                good_max: g.max,
+                bad_max: b.max,
+                drift_ratio: drift,
+            });
+        }
+    }
+    out
+}
+
+fn timing_anomalies(
+    goods: &[Side],
+    bad: &Side,
+    drain: &Drain,
+    cfg: &DiffConfig,
+    muted: &BTreeSet<u32>,
+) -> Vec<TimingAnomaly> {
+    let mut good: HashMap<(u32, u32), PairAgg> = HashMap::new();
+    for g in goods {
+        for (k, a) in &g.pairs {
+            good.entry(*k)
+                .and_modify(|x| {
+                    x.count += a.count;
+                    x.sum += a.sum;
+                    if a.max > x.max {
+                        x.max = a.max;
+                        x.max_pair = a.max_pair;
+                    }
+                })
+                .or_insert(*a);
+        }
+    }
+    let ratio_min = cfg.timing_ratio.max(1.0) as f64;
+    let mut out = Vec::new();
+    for (&(from, to), b) in &bad.pairs {
+        if muted.contains(&from) || muted.contains(&to) {
+            continue;
+        }
+        let Some(g) = good.get(&(from, to)) else {
+            continue;
+        };
+        let g_mean = g.sum as f64 / g.count as f64;
+        let b_mean = b.sum as f64 / b.count as f64;
+        let by_mean = b_mean >= ratio_min * g_mean.max(1.0)
+            && b_mean - g_mean >= cfg.timing_min_delta_ms as f64;
+        let by_max = b.max as f64 >= ratio_min * (g.max as f64).max(1.0)
+            && b.max - g.max >= cfg.timing_min_delta_ms;
+        let (gd, bd) = if by_max {
+            (g.max, b.max)
+        } else if by_mean {
+            (g_mean.round() as i64, b_mean.round() as i64)
+        } else {
+            continue;
+        };
+        out.push(TimingAnomaly {
+            from_template_id: from,
+            to_template_id: to,
+            from_pattern: drain.template_pattern(from).to_owned(),
+            to_pattern: drain.template_pattern(to).to_owned(),
+            good_delta_ms: gd,
+            bad_delta_ms: bd,
+            ratio: (bd as f64 / (gd as f64).max(1.0)) as f32,
+            good_entry_pair: g.max_pair,
+            bad_entry_pair: b.max_pair,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.ratio
+            .total_cmp(&a.ratio)
+            .then(b.bad_delta_ms.cmp(&a.bad_delta_ms))
+            .then(a.from_template_id.cmp(&b.from_template_id))
+            .then(a.to_template_id.cmp(&b.to_template_id))
+    });
+    out.truncate(MAX_TIMING);
+    out
+}
+
+fn looks_like_error(pattern: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "error",
+        "fail",
+        "fatal",
+        "timeout",
+        "timed out",
+        "exception",
+        "denied",
+        "refused",
+        "reject",
+        "abort",
+        "crash",
+        "panic",
+        "invalid",
+        "unable",
+        "cannot",
+        "lost",
+        "disconnect",
+        "killed",
+        "oom",
+        "unreachable",
+    ];
+    let p = pattern.to_ascii_lowercase();
+    WORDS.iter().any(|w| p.contains(w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drain::DrainConfig;
+    use crate::testutil::mock_file;
+
+    type E<'a> = (Option<i64>, Option<&'a str>, &'a str);
+
+    fn normal_flow(t0: i64, pid: u32, n: usize) -> Vec<(Option<i64>, Option<String>, String)> {
+        let mut v = Vec::new();
+        let mut t = t0;
+        v.push((Some(t), Some("main".into()), format!("app start pid={pid}")));
+        for i in 0..n {
+            t += 100;
+            v.push((
+                Some(t),
+                Some("net".into()),
+                format!("connect to 10.0.0.{} port 443", i % 9),
+            ));
+            t += 20;
+            v.push((
+                Some(t),
+                Some("net".into()),
+                format!("handshake done in {}ms", 15 + i % 7),
+            ));
+            t += 5;
+            v.push((Some(t), Some("ui".into()), format!("render frame {} ok", i)));
+        }
+        v
+    }
+
+    fn file(
+        d: &mut Drain,
+        idx: usize,
+        rows: &[(Option<i64>, Option<String>, String)],
+    ) -> IndexedLogFile {
+        let e: Vec<E<'_>> = rows
+            .iter()
+            .map(|(t, m, s)| (*t, m.as_deref(), s.as_str()))
+            .collect();
+        mock_file(&format!("f{idx}"), idx, &e, d)
+    }
+
+    fn drain() -> Drain {
+        Drain::new(DrainConfig::default())
+    }
+
+    #[test]
+    fn identical_flow_with_shifted_time_and_pid_has_no_diff() {
+        let mut d = drain();
+        let g = file(&mut d, 0, &normal_flow(1_000, 111, 50));
+        let b = file(&mut d, 1, &normal_flow(9_999_000, 222, 50));
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        assert!(s.items.is_empty(), "{:#?}", s.items);
+        assert!(s.timing_anomalies.is_empty());
+        assert_eq!(s.first_divergence_bad_entry, None);
+    }
+
+    #[test]
+    fn bad_only_error_ranks_first_and_marks_divergence() {
+        let mut d = drain();
+        let g = file(&mut d, 0, &normal_flow(0, 1, 50));
+        let mut rows = normal_flow(0, 2, 50);
+        rows.insert(
+            40,
+            (
+                Some(4_000),
+                Some("net".into()),
+                "TLS handshake failed: certificate expired".into(),
+            ),
+        );
+        // A rare but harmless new line much later.
+        rows.push((
+            Some(99_000),
+            Some("ui".into()),
+            "theme changed to dark".into(),
+        ));
+        let b = file(&mut d, 1, &rows);
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        assert_eq!(s.first_divergence_bad_entry, Some(40));
+        assert_eq!(s.items[0].category, DiffCategory::OnlyInBad);
+        assert!(
+            s.items[0].template.pattern.contains("failed"),
+            "{}",
+            s.items[0].template.pattern
+        );
+        assert_eq!(s.items[0].template.first_bad_entry, Some(40));
+        assert!(s.items[0].severity_score > s.items[1].severity_score);
+    }
+
+    #[test]
+    fn frequency_spike_and_drop() {
+        let mut d = drain();
+        let mut g_rows = normal_flow(0, 1, 100);
+        for i in 0..3 {
+            g_rows.push((Some(50_000 + i), Some("net".into()), "retry connect".into()));
+        }
+        let g = file(&mut d, 0, &g_rows);
+        let mut b_rows = normal_flow(0, 1, 100);
+        for i in 0..60 {
+            b_rows.push((Some(50_000 + i), Some("net".into()), "retry connect".into()));
+        }
+        // Drop: handshake lines mostly missing.
+        b_rows.retain(|r| !r.2.starts_with("handshake") || r.0.unwrap() % 7 == 0);
+        let b = file(&mut d, 1, &b_rows);
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        let cat = |p: &str| {
+            s.items
+                .iter()
+                .find(|i| i.template.pattern.starts_with(p))
+                .map(|i| i.category.clone())
+        };
+        assert_eq!(cat("retry"), Some(DiffCategory::FreqSpike));
+        assert_eq!(cat("handshake"), Some(DiffCategory::FreqDrop));
+        // No OnlyInBad here, so divergence comes from the spike.
+        assert!(s.first_divergence_bad_entry.is_some());
+    }
+
+    #[test]
+    fn numeric_drift_detected_and_ids_ignored() {
+        let mut d = drain();
+        let mk = |rssi: i64, base: usize| -> Vec<(Option<i64>, Option<String>, String)> {
+            (0..200)
+                .map(|i| {
+                    (
+                        Some(i as i64 * 10),
+                        Some("wifi".into()),
+                        format!("scan seq={} rssi=-{} ch 6", base + i, rssi + (i as i64 % 5)),
+                    )
+                })
+                .collect()
+        };
+        let g = file(&mut d, 0, &mk(40, 0));
+        let b = file(&mut d, 1, &mk(85, 100_000));
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        assert_eq!(s.items.len(), 1, "{:#?}", s.items);
+        let it = &s.items[0];
+        assert_eq!(it.category, DiffCategory::NumericDrift);
+        assert_eq!(it.template.numeric_drifts.len(), 1, "seq must not drift");
+        let nd = &it.template.numeric_drifts[0];
+        assert_eq!(nd.slot_index, 2);
+        assert!(nd.bad_mean < nd.good_mean);
+    }
+
+    #[test]
+    fn timing_regression_found() {
+        let mut d = drain();
+        let g = file(&mut d, 0, &normal_flow(0, 1, 30));
+        let mut rows = normal_flow(0, 1, 30);
+        // Make one connect -> handshake take 5 s.
+        for r in rows.iter_mut().skip(41) {
+            r.0 = r.0.map(|t| t + 5_000);
+        }
+        assert!(rows[41].2.starts_with("handshake"), "{}", rows[41].2);
+        let b = file(&mut d, 1, &rows);
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        let a = &s.timing_anomalies[0];
+        assert!(a.from_pattern.starts_with("connect"), "{a:?}");
+        assert!(a.to_pattern.starts_with("handshake"));
+        assert_eq!(a.bad_entry_pair, (40, 41));
+        assert!(a.bad_delta_ms >= 5_000 && a.good_delta_ms <= 20);
+    }
+
+    #[test]
+    fn minority_baseline_noise_is_not_only_in_good() {
+        let mut d = drain();
+        let mut noisy = normal_flow(0, 1, 20);
+        noisy.push((
+            Some(9_000),
+            Some("sys".into()),
+            "battery saver toggled".into(),
+        ));
+        let mut majority = normal_flow(0, 1, 20);
+        majority.push((Some(9_000), Some("sys".into()), "sync finished".into()));
+        let g0 = file(&mut d, 0, &noisy);
+        let g1 = file(&mut d, 1, &majority);
+        let g2 = file(&mut d, 2, &majority);
+        let b = file(&mut d, 3, &normal_flow(0, 1, 20));
+        let s = diff(&[g0, g1, g2], &b, &d, &DiffConfig::default());
+        assert_eq!(s.items.len(), 1, "{:#?}", s.items);
+        assert_eq!(s.items[0].category, DiffCategory::OnlyInGood);
+        assert!(s.items[0].template.pattern.starts_with("sync"));
+        assert_eq!(s.items[0].template.good_file_coverage, 2);
+        assert_eq!(s.items[0].template.good_total_files, 3);
+    }
+
+    #[test]
+    fn muted_templates_are_skipped() {
+        let mut d = drain();
+        let g = file(&mut d, 0, &normal_flow(0, 1, 10));
+        let mut rows = normal_flow(0, 1, 10);
+        rows.push((Some(1), None, "debug dump enabled".into()));
+        let b = file(&mut d, 1, &rows);
+        let t = *b.entry_templates.last().unwrap();
+        let cfg = DiffConfig {
+            muted_templates: vec![t],
+            ..Default::default()
+        };
+        let s = diff(&[g], &b, &d, &cfg);
+        assert!(s.items.is_empty());
+        assert_eq!(s.first_divergence_bad_entry, None);
+    }
+
+    #[test]
+    fn local_diff_on_ranges() {
+        let mut d = drain();
+        let g = file(&mut d, 0, &normal_flow(0, 1, 30));
+        let mut rows = normal_flow(0, 1, 30);
+        rows.insert(
+            50,
+            (
+                Some(2_600),
+                Some("net".into()),
+                "socket reset by peer".into(),
+            ),
+        );
+        let b = file(&mut d, 1, &rows);
+        let r = diff_ranges(&g, 0, (40, 60), &b, (40, 61), &d, &DiffConfig::default());
+        assert_eq!(r.items[0].category, DiffCategory::OnlyInBad);
+        assert!(r.good_duration_ms.is_some());
+        // Out-of-range input is clamped, not a panic.
+        let r = diff_ranges(
+            &g,
+            0,
+            (10, 10_000),
+            &b,
+            (500, 400),
+            &d,
+            &DiffConfig::default(),
+        );
+        assert_eq!(r.bad_range, (rows.len(), rows.len()));
+    }
+
+    /// `cargo test --release -p logfork-core --lib diff_engine -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_three_files_500k() {
+        let mut d = drain();
+        let mk = |seed: u64, bad: bool| -> Vec<(Option<i64>, Option<String>, String)> {
+            let mut t = 0i64;
+            (0..500_000u64)
+                .map(|i| {
+                    t += 3 + ((i * seed) % 7) as i64;
+                    let m = match i % 5 {
+                        0 => format!("event seq={i} rssi=-{} latency={}ms", 40 + i % 30, i % 90),
+                        1 => format!("handler dispatched msg {} to 0x{:x}", i % 97, i * 31),
+                        2 => format!(
+                            "user u{} opened session from 10.0.{}.{}",
+                            i % 1000,
+                            i % 255,
+                            i % 7
+                        ),
+                        3 => format!("gc freed {}K in {}ms", i % 5000, i % 40),
+                        _ if bad && i % 1000 == 4 => "io error: broken pipe".to_string(),
+                        _ => format!("request {} completed status=200", i),
+                    };
+                    (
+                        Some(t),
+                        Some(["a", "b", "c"][(i % 3) as usize].to_string()),
+                        m,
+                    )
+                })
+                .collect()
+        };
+        let rows = [mk(3, false), mk(5, false), mk(7, true)];
+        let t0 = std::time::Instant::now();
+        let files: Vec<IndexedLogFile> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| file(&mut d, i, r))
+            .collect();
+        let t_assign = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let s = diff(&files[..2], &files[2], &d, &DiffConfig::default());
+        let t_diff = t1.elapsed();
+        println!(
+            "1.5M entries: drain+mock {:.2?}, diff {:.2?}, templates={}, items={}, timing={}, first_div={:?}",
+            t_assign,
+            t_diff,
+            d.template_count(),
+            s.items.len(),
+            s.timing_anomalies.len(),
+            s.first_divergence_bad_entry
+        );
+        for it in s.items.iter().take(5) {
+            println!(
+                "  {:?} {:.2} {}",
+                it.category, it.severity_score, it.template.pattern
+            );
+        }
+    }
 }

@@ -168,6 +168,7 @@ name = "logfork-core"
 version = "0.0.1"
 dependencies = [
  "flate2",
+ "logfork-core",
  "memchr",
  "regex",
  "serde",

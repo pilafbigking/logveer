@@ -1,22 +1,52 @@
 //! Drain-style template clustering shared across all files of one analysis,
 //! plus per-file numeric parameter statistics for drift detection.
 //! Owner: wave 1 module B.
+//!
+//! # How it works
+//!
+//! 1. **Tokenise + mask.** A message is split on whitespace (first
+//!    [`MAX_TOKENS`] tokens). Tokens that look like variables (numbers, hex,
+//!    ids, durations) become `<*>`; `key=value` tokens with a variable value
+//!    become `key=<*>`. Masking happens before clustering, so PIDs, ports and
+//!    timestamps inside messages never split templates.
+//! 2. **Tree lookup.** Candidates are the clusters with the same token count
+//!    and the same first `depth - 2` (masked) tokens, found through one hash.
+//! 3. **Similarity.** Share of positions that agree (a template `<*>` agrees
+//!    with anything). The best cluster at or above `sim_threshold` wins, but
+//!    only if no *status word* (`ok`, `failed`, `timeout`, `...Exception`,
+//!    ...) differs: "connect ok" and "connect failed" must never merge, since
+//!    that difference is exactly what a log diff is for.
+//! 4. **Merge.** Positions that disagree become `<*>` in the template. The
+//!    template id never changes; only its pattern widens.
+//! 5. **Numeric stats.** For every masked numeric token, the value is
+//!    recorded under (template, file, token position). Id-like keys (`id=`,
+//!    `seq=`, `pid=`, ...) are skipped: they grow with log length and would
+//!    look like drift.
 
 use crate::TemplateAssigner;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
+
+/// Tokens beyond this are ignored for clustering (long stack traces).
+pub const MAX_TOKENS: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct DrainConfig {
-    /// Parse tree depth (Drain paper default 4).
+    /// Parse tree depth: the first `depth - 2` tokens must match exactly for
+    /// two messages to share a template. Default 3 (first token only), so a
+    /// variable second word such as a user name does not split templates.
     pub depth: usize,
     /// Similarity threshold for joining an existing cluster (0..1).
     pub sim_threshold: f32,
+    /// Max clusters compared per tree leaf; beyond it a new message that
+    /// matches none of them still gets its own cluster.
     pub max_children: usize,
 }
 
 impl Default for DrainConfig {
     fn default() -> Self {
         Self {
-            depth: 4,
+            depth: 3,
             sim_threshold: 0.5,
             max_children: 100,
         }
@@ -32,39 +62,671 @@ pub struct SlotStats {
     pub min: f64,
 }
 
+impl SlotStats {
+    fn add(&mut self, v: f64) {
+        if self.count == 0 {
+            self.min = v;
+            self.max = v;
+        } else {
+            self.min = self.min.min(v);
+            self.max = self.max.max(v);
+        }
+        self.count += 1;
+        self.sum += v;
+    }
+
+    pub fn mean(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            self.sum / self.count as f64
+        }
+    }
+
+    pub fn merge(&mut self, o: &SlotStats) {
+        if o.count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            *self = o.clone();
+            return;
+        }
+        self.count += o.count;
+        self.sum += o.sum;
+        self.min = self.min.min(o.min);
+        self.max = self.max.max(o.max);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum TTok {
+    Lit(Box<str>),
+    Wild,
+    KeyWild(Box<str>),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MTok<'a> {
+    Lit(&'a str),
+    Wild,
+    KeyWild(&'a str),
+}
+
+struct Cluster {
+    tokens: Vec<TTok>,
+    pattern: String,
+    /// stats[file_idx][token position]
+    stats: Vec<Vec<SlotStats>>,
+}
+
 pub struct Drain {
     pub config: DrainConfig,
-    // Implementation-defined fields.
+    clusters: Vec<Cluster>,
+    leaves: HashMap<u64, Vec<u32>>,
+    hasher: std::collections::hash_map::RandomState,
 }
 
 impl Drain {
     pub fn new(config: DrainConfig) -> Self {
-        let _ = config;
-        todo!("module B: Drain::new")
+        Self {
+            config,
+            clusters: Vec::new(),
+            leaves: HashMap::new(),
+            hasher: std::collections::hash_map::RandomState::new(),
+        }
     }
 
     /// Number of templates created so far. Ids are `0..template_count()`.
     pub fn template_count(&self) -> usize {
-        todo!("module B")
+        self.clusters.len()
     }
 
     /// Current pattern of a template, variables shown as `<*>`.
     pub fn template_pattern(&self, template_id: u32) -> &str {
-        let _ = template_id;
-        todo!("module B")
+        self.clusters
+            .get(template_id as usize)
+            .map_or("", |c| c.pattern.as_str())
     }
 
-    /// Numeric slot statistics for (template, file). Slot i = i-th numeric
-    /// variable position in the template. Empty when the file never hit it.
+    /// Numeric slot statistics for (template, file). Slot `i` is token
+    /// position `i` of the template (positions stay fixed when a template
+    /// widens); non-numeric positions have `count == 0`. Empty when the file
+    /// never hit the template.
     pub fn numeric_stats(&self, template_id: u32, file_idx: usize) -> &[SlotStats] {
-        let _ = (template_id, file_idx);
-        todo!("module B")
+        self.clusters
+            .get(template_id as usize)
+            .and_then(|c| c.stats.get(file_idx))
+            .map_or(&[], Vec::as_slice)
     }
+
+    fn leaf_key(&self, toks: &[MTok<'_>]) -> u64 {
+        let mut h = self.hasher.build_hasher();
+        h.write_usize(toks.len());
+        for t in toks.iter().take(self.config.depth.saturating_sub(2)) {
+            match t {
+                MTok::Lit(s) => {
+                    h.write_u8(1);
+                    h.write(s.as_bytes());
+                }
+                MTok::Wild => h.write_u8(2),
+                MTok::KeyWild(k) => {
+                    h.write_u8(3);
+                    h.write(k.as_bytes());
+                }
+            }
+            h.write_u8(0xff);
+        }
+        h.finish()
+    }
+}
+
+fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<f32> {
+    if tpl.len() != msg.len() {
+        return None;
+    }
+    if tpl.is_empty() {
+        return Some(1.0);
+    }
+    let mut same = 0usize;
+    for (t, m) in tpl.iter().zip(msg) {
+        let agree = match (t, m) {
+            (TTok::Wild, _) => true,
+            (TTok::Lit(a), MTok::Lit(b)) => &**a == *b,
+            (TTok::KeyWild(a), MTok::KeyWild(b)) => &**a == *b,
+            (TTok::KeyWild(a), MTok::Lit(b)) => key_of(b) == Some(&**a),
+            _ => false,
+        };
+        if agree {
+            same += 1;
+        } else if is_status_word(t) || is_status_mtok(m) {
+            return None;
+        }
+    }
+    Some(same as f32 / tpl.len() as f32)
+}
+
+fn merge_into(tpl: &mut [TTok], msg: &[MTok<'_>]) -> bool {
+    let mut changed = false;
+    for (t, m) in tpl.iter_mut().zip(msg) {
+        let keep = match (&*t, m) {
+            (TTok::Wild, _) => true,
+            (TTok::Lit(a), MTok::Lit(b)) => &**a == *b,
+            (TTok::KeyWild(a), MTok::KeyWild(b)) => &**a == *b,
+            (TTok::KeyWild(a), MTok::Lit(b)) => key_of(b) == Some(&**a),
+            _ => false,
+        };
+        if !keep {
+            // Keep the key when both sides are `key=...` with the same key.
+            let new = match (&*t, m) {
+                (TTok::Lit(a), MTok::KeyWild(k)) if key_of(a) == Some(*k) => {
+                    TTok::KeyWild((*k).into())
+                }
+                (TTok::Lit(a), MTok::Lit(b)) => match (key_of(a), key_of(b)) {
+                    (Some(x), Some(y)) if x == y => TTok::KeyWild(x.into()),
+                    _ => TTok::Wild,
+                },
+                _ => TTok::Wild,
+            };
+            *t = new;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn render(tpl: &[TTok]) -> String {
+    let mut s = String::new();
+    for (i, t) in tpl.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        match t {
+            TTok::Lit(x) => s.push_str(x),
+            TTok::Wild => s.push_str("<*>"),
+            TTok::KeyWild(k) => {
+                s.push_str(k);
+                s.push_str("=<*>");
+            }
+        }
+    }
+    s
 }
 
 impl TemplateAssigner for Drain {
     fn assign(&mut self, file_idx: usize, message: &str) -> u32 {
-        let _ = (file_idx, message);
-        todo!("module B: Drain::assign")
+        let raw: Vec<&str> = message.split_ascii_whitespace().take(MAX_TOKENS).collect();
+        let toks: Vec<MTok<'_>> = raw.iter().map(|t| mask(t)).collect();
+        let key = self.leaf_key(&toks);
+
+        let mut best: Option<(u32, f32)> = None;
+        if let Some(ids) = self.leaves.get(&key) {
+            for &id in ids.iter().take(self.config.max_children) {
+                if let Some(s) = similarity(&self.clusters[id as usize].tokens, &toks)
+                    && s >= self.config.sim_threshold
+                    && best.is_none_or(|(_, b)| s > b)
+                {
+                    best = Some((id, s));
+                }
+            }
+        }
+
+        let id = match best {
+            Some((id, _)) => {
+                let c = &mut self.clusters[id as usize];
+                if merge_into(&mut c.tokens, &toks) {
+                    c.pattern = render(&c.tokens);
+                }
+                id
+            }
+            None => {
+                let id = self.clusters.len() as u32;
+                let tokens: Vec<TTok> = toks
+                    .iter()
+                    .map(|t| match t {
+                        MTok::Lit(s) => TTok::Lit((*s).into()),
+                        MTok::Wild => TTok::Wild,
+                        MTok::KeyWild(k) => TTok::KeyWild((*k).into()),
+                    })
+                    .collect();
+                let pattern = render(&tokens);
+                self.clusters.push(Cluster {
+                    tokens,
+                    pattern,
+                    stats: Vec::new(),
+                });
+                self.leaves.entry(key).or_default().push(id);
+                id
+            }
+        };
+
+        // Numeric stats per token position.
+        let c = &mut self.clusters[id as usize];
+        if c.stats.len() <= file_idx {
+            c.stats.resize_with(file_idx + 1, Vec::new);
+        }
+        let slots = &mut c.stats[file_idx];
+        for (pos, (t, r)) in toks.iter().zip(&raw).enumerate() {
+            let value_src = match t {
+                MTok::Wild => *r,
+                MTok::KeyWild(k) => {
+                    if is_id_key(k) {
+                        continue;
+                    }
+                    &r[k.len() + 1..]
+                }
+                MTok::Lit(_) => continue,
+            };
+            if let Some(v) = parse_number(value_src) {
+                if slots.len() <= pos {
+                    slots.resize(toks.len(), SlotStats::default());
+                }
+                slots[pos].add(v);
+            }
+        }
+        id
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Token classification
+
+fn key_of(tok: &str) -> Option<&str> {
+    let i = tok.find('=')?;
+    let k = &tok[..i];
+    (!k.is_empty()
+        && k.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')))
+    .then_some(k)
+}
+
+fn mask(tok: &str) -> MTok<'_> {
+    if let Some(k) = key_of(tok) {
+        let v = &tok[k.len() + 1..];
+        if is_variable(v) {
+            return MTok::KeyWild(k);
+        }
+        return MTok::Lit(tok);
+    }
+    if is_variable(tok) {
+        MTok::Wild
+    } else {
+        MTok::Lit(tok)
+    }
+}
+
+/// Numbers, hex, ids, durations, IPs, version-like strings with digits.
+fn is_variable(tok: &str) -> bool {
+    let t = tok.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+    if t.is_empty() {
+        return false;
+    }
+    let b = t.as_bytes();
+    let digits = b.iter().filter(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return false;
+    }
+    let first = b[0];
+    if first.is_ascii_digit()
+        || ((first == b'-' || first == b'+') && b.get(1).is_some_and(u8::is_ascii_digit))
+    {
+        return true;
+    }
+    let alnum = b.iter().filter(|c| c.is_ascii_alphanumeric()).count();
+    if digits * 10 >= alnum * 4 {
+        return true;
+    }
+    // Long hex runs (hashes, addresses) even when letters dominate.
+    let hex = b.iter().filter(|c| c.is_ascii_hexdigit()).count();
+    hex >= 8 && hex * 10 >= b.len() * 8
+}
+
+/// Leading number with an optional short unit: `42`, `-3.5`, `120ms`, `98%`.
+fn parse_number(tok: &str) -> Option<f64> {
+    let t = tok.trim_matches(|c: char| ",;()[]{}\"'<>".contains(c));
+    let b = t.as_bytes();
+    let mut i = 0;
+    if matches!(b.first(), Some(b'-' | b'+')) {
+        i = 1;
+    }
+    let start_digits = i;
+    let mut dot = false;
+    while i < b.len() && (b[i].is_ascii_digit() || (b[i] == b'.' && !dot)) {
+        if b[i] == b'.' {
+            dot = true;
+        }
+        i += 1;
+    }
+    if i == start_digits || !b[start_digits].is_ascii_digit() {
+        return None;
+    }
+    let unit = &t[i..];
+    if unit.len() > 4 || !unit.bytes().all(|c| c.is_ascii_alphabetic() || c == b'%') {
+        return None;
+    }
+    // `0x1f` / `12ab34`: the "unit" is really part of a hex id.
+    if unit.starts_with(['x', 'X'])
+        || unit.bytes().any(|c| matches!(c, b'a'..=b'f')) && unit.len() > 2
+    {
+        return None;
+    }
+    t[..i].trim_end_matches('.').parse().ok()
+}
+
+fn is_id_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    let k = k.trim_start_matches('-');
+    matches!(
+        k,
+        "id" | "seq"
+            | "sn"
+            | "pid"
+            | "tid"
+            | "uid"
+            | "gid"
+            | "port"
+            | "idx"
+            | "index"
+            | "no"
+            | "num"
+            | "ts"
+            | "time"
+            | "timestamp"
+            | "offset"
+            | "addr"
+            | "address"
+            | "handle"
+            | "session"
+            | "token"
+            | "nonce"
+            | "serial"
+            | "frame"
+            | "line"
+    ) || k.ends_with("id")
+        || k.ends_with("_seq")
+        || k.ends_with("seq")
+        || k.ends_with("_ts")
+        || k.ends_with("time")
+        || k.ends_with("timestamp")
+}
+
+const STATUS_WORDS: &[&str] = &[
+    "error",
+    "err",
+    "errors",
+    "fail",
+    "failed",
+    "fails",
+    "failure",
+    "fatal",
+    "timeout",
+    "timed",
+    "exception",
+    "denied",
+    "refused",
+    "reject",
+    "rejected",
+    "abort",
+    "aborted",
+    "crash",
+    "crashed",
+    "panic",
+    "invalid",
+    "unable",
+    "cannot",
+    "can't",
+    "not",
+    "no",
+    "null",
+    "none",
+    "ok",
+    "okay",
+    "success",
+    "succeeded",
+    "successful",
+    "successfully",
+    "true",
+    "false",
+    "warn",
+    "warning",
+    "lost",
+    "connected",
+    "disconnected",
+    "closed",
+    "open",
+    "opened",
+    "start",
+    "started",
+    "stop",
+    "stopped",
+    "retry",
+    "retrying",
+    "drop",
+    "dropped",
+    "unknown",
+    "missing",
+    "killed",
+    "oom",
+    "unreachable",
+    "reset",
+    "busy",
+    "idle",
+    "up",
+    "down",
+    "enabled",
+    "disabled",
+    "on",
+    "off",
+    "granted",
+    "expired",
+];
+
+fn word_is_status(w: &str) -> bool {
+    let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+    if w.is_empty() {
+        return false;
+    }
+    if w.ends_with("Exception") || w.ends_with("Error") || w.ends_with("Failure") {
+        return true;
+    }
+    let lower = w.to_ascii_lowercase();
+    STATUS_WORDS.contains(&lower.as_str())
+}
+
+fn is_status_word(t: &TTok) -> bool {
+    match t {
+        TTok::Lit(s) => {
+            word_is_status(s) || key_of(s).is_some_and(|k| word_is_status(&s[k.len() + 1..]))
+        }
+        _ => false,
+    }
+}
+
+fn is_status_mtok(m: &MTok<'_>) -> bool {
+    match m {
+        MTok::Lit(s) => {
+            word_is_status(s) || key_of(s).is_some_and(|k| word_is_status(&s[k.len() + 1..]))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d() -> Drain {
+        Drain::new(DrainConfig::default())
+    }
+
+    #[test]
+    fn masks_variables_before_clustering() {
+        let mut dr = d();
+        let a = dr.assign(0, "connect to 10.0.0.1:443 port=8080 took 12ms");
+        let b = dr.assign(1, "connect to 192.168.1.9:80 port=9090 took 340ms");
+        assert_eq!(a, b);
+        assert_eq!(dr.template_pattern(a), "connect to <*> port=<*> took <*>");
+    }
+
+    #[test]
+    fn status_words_never_merge() {
+        let mut dr = d();
+        let ok = dr.assign(0, "open file config.json ok");
+        let bad = dr.assign(0, "open file config.json failed");
+        let exc = dr.assign(0, "open file config.json IOException");
+        assert_ne!(ok, bad);
+        assert_ne!(ok, exc);
+        assert_ne!(bad, exc);
+        assert_eq!(
+            dr.assign(0, "state=CONNECTED wlan"),
+            dr.assign(0, "state=CONNECTED wlan")
+        );
+        assert_ne!(
+            dr.assign(0, "link up wlan0 now"),
+            dr.assign(0, "link down wlan0 now")
+        );
+    }
+
+    #[test]
+    fn plain_words_generalise_and_id_stays() {
+        let mut dr = d();
+        let a = dr.assign(0, "user alice logged in from web");
+        let b = dr.assign(0, "user bob logged in from web");
+        let c = dr.assign(0, "user carol logged in from app");
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+        assert_eq!(dr.template_pattern(a), "user <*> logged in from <*>");
+        assert_eq!(dr.template_count(), 1);
+    }
+
+    #[test]
+    fn short_messages_with_different_words_stay_apart() {
+        let mut dr = d();
+        // 1 of 3 positions agree: below threshold.
+        assert_ne!(
+            dr.assign(0, "alpha beta gamma"),
+            dr.assign(0, "alpha delta epsilon")
+        );
+    }
+
+    #[test]
+    fn identifiers_like_ipv4_are_not_variables() {
+        assert!(!is_variable("IPv4"));
+        assert!(!is_variable("sha256sum"));
+        assert!(is_variable("a3f9c2d1e0"));
+        assert!(is_variable("0x7ffe"));
+        assert!(is_variable("-40"));
+        assert!(is_variable("(12)"));
+        assert!(is_variable("d4adbeefcafebabe"));
+    }
+
+    #[test]
+    fn numeric_stats_by_position_skip_ids() {
+        let mut dr = d();
+        let t = dr.assign(0, "rx seq=1 rssi=-40 latency=12ms");
+        dr.assign(0, "rx seq=2 rssi=-60 latency=30ms");
+        dr.assign(1, "rx seq=3 rssi=-90 latency=900ms");
+        let s0 = dr.numeric_stats(t, 0);
+        assert_eq!(s0[1].count, 0, "seq is id-like");
+        assert_eq!(s0[2].count, 2);
+        assert_eq!(s0[2].mean(), -50.0);
+        assert_eq!(s0[3].max, 30.0);
+        assert_eq!(dr.numeric_stats(t, 1)[3].mean(), 900.0);
+        assert!(dr.numeric_stats(t, 7).is_empty());
+    }
+
+    #[test]
+    fn parse_numbers() {
+        assert_eq!(parse_number("12ms"), Some(12.0));
+        assert_eq!(parse_number("-3.5"), Some(-3.5));
+        assert_eq!(parse_number("98%,"), Some(98.0));
+        assert_eq!(parse_number("0x1f"), None);
+        assert_eq!(parse_number("12ab34"), None);
+        assert_eq!(parse_number("abc"), None);
+        assert_eq!(parse_number("1.2.3"), None);
+    }
+
+    #[test]
+    fn ids_stable_after_widening() {
+        let mut dr = d();
+        let a = dr.assign(0, "job A finished in queue main");
+        let b = dr.assign(0, "job B finished in queue main");
+        assert_eq!(a, b);
+        let other = dr.assign(0, "something completely else here now");
+        assert_ne!(other, a);
+        assert_eq!(dr.template_pattern(a), "job <*> finished in queue main");
+    }
+
+    #[test]
+    fn multiline_stack_trace_message() {
+        let mut dr = d();
+        let a = dr.assign(
+            0,
+            "failed\njava.lang.IllegalStateException: boom\n\tat a.B.c(B.java:12)",
+        );
+        let b = dr.assign(
+            0,
+            "failed\njava.lang.IllegalStateException: boom\n\tat a.B.c(B.java:99)",
+        );
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn empty_message() {
+        let mut dr = d();
+        let a = dr.assign(0, "");
+        let b = dr.assign(0, "   ");
+        assert_eq!(a, b);
+        assert_eq!(dr.template_pattern(a), "");
+    }
+
+    /// `cargo test --release -p logfork-core --lib drain -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_drain_throughput() {
+        let tags = ["Wifi", "RIL", "Audio", "Net", "Power"];
+        let msgs: Vec<String> = (0..1_500_000u64)
+            .map(|i| match i % 6 {
+                0 => format!(
+                    "event seq={i} rssi=-{} state=CONNECTED latency={}ms",
+                    40 + i % 50,
+                    i % 900
+                ),
+                1 => format!(
+                    "{} handler dispatched msg {} to target 0x{:x}",
+                    tags[(i % 5) as usize],
+                    i % 97,
+                    i * 31
+                ),
+                2 => format!(
+                    "user u{} opened session from 10.0.{}.{}",
+                    i % 1000,
+                    i % 255,
+                    i % 7
+                ),
+                3 => format!("gc freed {}K in {}ms heap {}%", i % 5000, i % 40, i % 100),
+                4 => format!(
+                    "request /api/v1/items/{} completed status=200 bytes={}",
+                    i,
+                    i % 4096
+                ),
+                _ => format!("retry attempt {} for job {} failed", i % 5, i % 333),
+            })
+            .collect();
+        let mut dr = d();
+        let t = std::time::Instant::now();
+        for (i, m) in msgs.iter().enumerate() {
+            dr.assign(i % 3, m);
+        }
+        let el = t.elapsed();
+        println!(
+            "drain: {} msgs in {:.2?} = {:.0} msgs/s, templates={}",
+            msgs.len(),
+            el,
+            msgs.len() as f64 / el.as_secs_f64(),
+            dr.template_count()
+        );
+        for id in 0..dr.template_count().min(10) as u32 {
+            println!("  {id}: {}", dr.template_pattern(id));
+        }
     }
 }
