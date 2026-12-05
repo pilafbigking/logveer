@@ -1,0 +1,70 @@
+{
+  "seeds": 5,
+  "size_mb_good": 10,
+  "size_mb_bad": 15,
+  "error_top1": 1.0,
+  "error_top10": 1.0,
+  "divergence_exact": 1.0,
+  "drift_found": 1.0,
+  "stall_found": 1.0,
+  "fp_items_mean": 0.0,
+  "fp_timing_mean": 0.0,
+  "elapsed_ms_median": 260,
+  "rows": [
+    {
+      "seed": 1,
+      "error_rank": 1,
+      "divergence_exact": true,
+      "drift_found": true,
+      "stall_found": true,
+      "fp_items": 0,
+      "fp_timing": 0,
+      "elapsed_ms": 263,
+      "wall_ms": 272
+    },
+    {
+      "seed": 2,
+      "error_rank": 1,
+      "divergence_exact": true,
+      "drift_found": true,
+      "stall_found": true,
+      "fp_items": 0,
+      "fp_timing": 0,
+      "elapsed_ms": 258,
+      "wall_ms": 266
+    },
+    {
+      "seed": 3,
+      "error_rank": 1,
+      "divergence_exact": true,
+      "drift_found": true,
+      "stall_found": true,
+      "fp_items": 0,
+      "fp_timing": 0,
+      "elapsed_ms": 260,
+      "wall_ms": 269
+    },
+    {
+      "seed": 4,
+      "error_rank": 1,
+      "divergence_exact": true,
+      "drift_found": true,
+      "stall_found": true,
+      "fp_items": 0,
+      "fp_timing": 0,
+      "elapsed_ms": 261,
+      "wall_ms": 269
+    },
+    {
+      "seed": 5,
+      "error_rank": 1,
+      "divergence_exact": true,
+      "drift_found": true,
+      "stall_found": true,
+      "fp_items": 0,
+      "fp_timing": 0,
+      "elapsed_ms": 259,
+      "wall_ms": 268
+    }
+  ]
+}

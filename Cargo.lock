@@ -161,6 +161,7 @@ dependencies = [
  "logfork-core",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -172,7 +173,6 @@ dependencies = [
  "memchr",
  "regex",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror",
  "zip",

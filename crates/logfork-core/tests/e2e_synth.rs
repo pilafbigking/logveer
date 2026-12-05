@@ -113,7 +113,7 @@ fn check(r: &Run) {
     // 6. Selecting the requests just before the error finds the same flow in a
     //    good baseline; local diff of the error region shows the failure.
     let sel = (div.saturating_sub(30), div);
-    let m = r.a.find_similar(FileRef::Bad, sel, 3).unwrap();
+    let m = r.a.find_similar(FileRef::Bad, sel, 3, false).unwrap();
     assert!(!m.is_empty());
     assert!(m.iter().any(|x| x.target_file_idx < r.a.n_good()), "{m:#?}");
     let g = m.iter().find(|x| x.target_file_idx < r.a.n_good()).unwrap();
@@ -171,13 +171,16 @@ fn e2e_spec_sizes() {
     check(&r);
     let t = Instant::now();
     let div = r.s.first_divergence_bad_entry.unwrap();
-    let m = r.a.find_similar(FileRef::Bad, (div - 30, div), 5).unwrap();
+    let m =
+        r.a.find_similar(FileRef::Bad, (div - 30, div), 5, false)
+            .unwrap();
     println!(
         "segment match (first call, incl. index build) {:.2?}, {} results",
         t.elapsed(),
         m.len()
     );
     let t = Instant::now();
-    r.a.find_similar(FileRef::Bad, (div - 30, div), 5).unwrap();
+    r.a.find_similar(FileRef::Bad, (div - 30, div), 5, false)
+        .unwrap();
     println!("segment match (warm) {:.2?}", t.elapsed());
 }

@@ -1,0 +1,241 @@
+//! Local MCP server over stdio (newline-delimited JSON-RPC 2.0).
+//!
+//! Tools return compact JSON as text. Results are redacted by default
+//! (`redact: false` turns it off), because they go to a cloud model.
+//! The last analysis is cached and reused while the same files are asked
+//! for and unchanged on disk.
+
+use crate::report::{self, Scrub};
+use logfork_core::analysis::{Analysis, AnalysisOptions};
+use logfork_core::diff_engine::DiffConfig;
+use logfork_core::redactor::{Redactor, RedactorConfig};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+const PROTOCOL: &str = "2025-06-18";
+
+type Key = Vec<(PathBuf, u64, Option<SystemTime>)>;
+
+struct Server {
+    cached: Option<(Key, Analysis)>,
+}
+
+pub fn serve() -> std::io::Result<()> {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    let mut server = Server { cached: None };
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => server.handle(&msg),
+            Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+        };
+        if let Some(r) = resp {
+            writeln!(stdout, "{r}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn error(id: Value, code: i64, msg: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}})
+}
+
+fn ok(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn paths_schema() -> Value {
+    json!({
+        "good_paths": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                       "description": "Absolute paths of logs from runs that worked (baselines). Plain, .gz or .zip."},
+        "bad_path": {"type": "string", "description": "Absolute path of the log from the failing run."},
+        "redact": {"type": "boolean", "default": true,
+                   "description": "Mask IPs, emails, tokens, IMEI/IMSI, MACs and user names before returning."}
+    })
+}
+
+fn tools() -> Value {
+    let mut diff = paths_schema();
+    diff["top"] = json!({"type": "integer", "default": 20, "description": "Max differences and timing regressions returned."});
+    let mut seg = paths_schema();
+    seg["source"] =
+        json!({"type": "string", "default": "bad", "description": "\"bad\" or \"good:N\"."});
+    seg["start_line"] =
+        json!({"type": "integer", "description": "First line of the selection (1-based)."});
+    seg["end_line"] =
+        json!({"type": "integer", "description": "Last line of the selection (inclusive)."});
+    seg["top_k"] = json!({"type": "integer", "default": 5});
+    let mut lines = paths_schema();
+    lines["file"] =
+        json!({"type": "string", "default": "bad", "description": "\"bad\" or \"good:N\"."});
+    lines["start_line"] = json!({"type": "integer", "default": 1});
+    lines["limit"] = json!({"type": "integer", "default": 50, "maximum": 500});
+    lines["module"] =
+        json!({"type": "string", "description": "Only entries of this tag / thread."});
+    json!({"tools": [
+        {
+            "name": "diff_logs",
+            "description": "Compare a failing run's log against one or more logs from good runs, locally and offline. Returns the first divergence point, the message templates that are new, missing, much more or less frequent, or whose numbers drifted, and slowed-down steps. Use this before reading a large log line by line.",
+            "inputSchema": {"type": "object", "properties": diff, "required": ["good_paths", "bad_path"]}
+        },
+        {
+            "name": "find_similar_segments",
+            "description": "Given a line range in one log, find the most similar regions in the other logs (tolerates interleaved threads and different lengths). Use it to locate the same flow in a good log, then call get_lines on both.",
+            "inputSchema": {"type": "object", "properties": seg, "required": ["good_paths", "bad_path", "start_line", "end_line"]}
+        },
+        {
+            "name": "get_lines",
+            "description": "Read log entries (multi-line stack traces kept together) from one of the files, starting at a line.",
+            "inputSchema": {"type": "object", "properties": lines, "required": ["good_paths", "bad_path"]}
+        }
+    ]})
+}
+
+impl Server {
+    fn handle(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let id = id?; // no id: a notification, never answered
+        let params = msg.get("params").cloned().unwrap_or(json!({}));
+        Some(match method {
+            "initialize" => {
+                let v = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or(PROTOCOL);
+                ok(
+                    id,
+                    json!({
+                        "protocolVersion": v,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "logfork", "version": env!("CARGO_PKG_VERSION")},
+                        "instructions": "LogFork compares a failing run's log with logs from good runs, offline. Start with diff_logs."
+                    }),
+                )
+            }
+            "ping" => ok(id, json!({})),
+            "tools/list" => ok(id, tools()),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                let r = match name {
+                    "diff_logs" => self.diff_logs(&args),
+                    "find_similar_segments" => self.find_similar(&args),
+                    "get_lines" => self.get_lines(&args),
+                    _ => Err(format!("unknown tool {name:?}")),
+                };
+                match r {
+                    Ok(v) => ok(
+                        id,
+                        json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false}),
+                    ),
+                    Err(e) => ok(
+                        id,
+                        json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                    ),
+                }
+            }
+            _ => error(id, -32601, &format!("method not found: {method}")),
+        })
+    }
+
+    fn analysis(&mut self, args: &Value) -> Result<&Analysis, String> {
+        let good: Vec<PathBuf> = args
+            .get("good_paths")
+            .and_then(Value::as_array)
+            .ok_or("good_paths (array of strings) is required")?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(PathBuf::from)
+                    .ok_or("good_paths must be strings")
+            })
+            .collect::<Result<_, _>>()?;
+        if good.is_empty() {
+            return Err("good_paths must not be empty".into());
+        }
+        let bad = PathBuf::from(
+            args.get("bad_path")
+                .and_then(Value::as_str)
+                .ok_or("bad_path is required")?,
+        );
+        let mut key: Key = Vec::new();
+        for p in good.iter().chain(std::iter::once(&bad)) {
+            let m = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            key.push((p.clone(), m.len(), m.modified().ok()));
+        }
+        let hit = matches!(&self.cached, Some((k, _)) if *k == key);
+        if !hit {
+            let a = Analysis::open_paths(&good, &bad, &AnalysisOptions::default())
+                .map_err(|e| e.to_string())?;
+            self.cached = Some((key, a));
+        }
+        Ok(&self.cached.as_ref().unwrap().1)
+    }
+
+    fn diff_logs(&mut self, args: &Value) -> Result<Value, String> {
+        let top = uint(args, "top", 20).min(200);
+        let mut sc = scrub(args)?;
+        let a = self.analysis(args)?;
+        let s = a.diff(&DiffConfig::default());
+        Ok(report::diff_report(a, &s, top, &mut sc))
+    }
+
+    fn find_similar(&mut self, args: &Value) -> Result<Value, String> {
+        let mut sc = scrub(args)?;
+        let src =
+            report::parse_file_label(args.get("source").and_then(Value::as_str).unwrap_or("bad"))?;
+        let (s, e) = (uint(args, "start_line", 0), uint(args, "end_line", 0));
+        if s == 0 || e < s {
+            return Err("need 1 <= start_line <= end_line".into());
+        }
+        let k = uint(args, "top_k", 5).clamp(1, 50);
+        let a = self.analysis(args)?;
+        let rs = a.entry_at_line(src, s).map_err(|e| e.to_string())?;
+        let re = a.entry_at_line(src, e).map_err(|e| e.to_string())? + 1;
+        let ms = a
+            .find_similar(src, (rs, re), k, false)
+            .map_err(|e| e.to_string())?;
+        Ok(report::segments_report(a, &ms, &mut sc))
+    }
+
+    fn get_lines(&mut self, args: &Value) -> Result<Value, String> {
+        let mut sc = scrub(args)?;
+        let f =
+            report::parse_file_label(args.get("file").and_then(Value::as_str).unwrap_or("bad"))?;
+        let start = uint(args, "start_line", 1).max(1);
+        let limit = uint(args, "limit", 50).clamp(1, 500);
+        let module = args
+            .get("module")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let a = self.analysis(args)?;
+        let e = a.entry_at_line(f, start).map_err(|e| e.to_string())?;
+        let items = a
+            .lines_page(f, e, limit, module.as_deref())
+            .map_err(|e| e.to_string())?;
+        Ok(report::lines_report(&items, &mut sc))
+    }
+}
+
+fn uint(args: &Value, k: &str, default: usize) -> usize {
+    args.get(k)
+        .and_then(Value::as_u64)
+        .map_or(default, |v| v as usize)
+}
+
+fn scrub(args: &Value) -> Result<Scrub, String> {
+    if args.get("redact").and_then(Value::as_bool) == Some(false) {
+        return Ok(Scrub(None));
+    }
+    Redactor::new(RedactorConfig::default())
+        .map(|r| Scrub(Some(r)))
+        .map_err(|e| e.to_string())
+}

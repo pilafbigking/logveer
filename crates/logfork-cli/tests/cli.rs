@@ -1,0 +1,259 @@
+//! Runs the real `logfork` binary: CLI subcommands and the MCP server.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_logfork");
+
+fn sample() -> (PathBuf, Value) {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let out = Command::new(BIN)
+        .args(["sample", "--out", dir.to_str().unwrap(), "--size-mb", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let truth: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("truth.json")).unwrap()).unwrap();
+    (dir, truth)
+}
+
+fn p(dir: &Path, f: &str) -> String {
+    dir.join(f).to_str().unwrap().to_owned()
+}
+
+#[test]
+fn diff_json_finds_injected_error() {
+    let (d, truth) = sample();
+    let out = Command::new(BIN)
+        .args([
+            "diff",
+            "--good",
+            &p(&d, "good0.log"),
+            "--good",
+            &p(&d, "good1.log"),
+            "--bad",
+            &p(&d, "bad.log"),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["first_divergence"]["line"],
+        truth["bad.log"]["error_line"]
+    );
+    assert!(
+        v["items"][0]["pattern"]
+            .as_str()
+            .unwrap()
+            .contains("handshake failed")
+    );
+}
+
+#[test]
+fn diff_text_and_mute() {
+    let (d, _) = sample();
+    let run = |extra: &[&str]| {
+        let mut a = vec![
+            "diff".to_owned(),
+            "--good".into(),
+            p(&d, "good0.log"),
+            "--bad".into(),
+            p(&d, "bad.log"),
+        ];
+        a.extend(extra.iter().map(|s| s.to_string()));
+        let out = Command::new(BIN).args(&a).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run(&[]);
+    assert!(text.contains("First divergence: bad line"));
+    // Mute the top template and it disappears.
+    let id = text
+        .lines()
+        .find(|l| l.contains("OnlyInBad") && l.contains("handshake failed"))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap()
+        .to_owned();
+    let muted = run(&["--mute", &id]);
+    assert!(
+        !muted
+            .lines()
+            .any(|l| l.contains("OnlyInBad") && l.contains("handshake failed"))
+    );
+}
+
+#[test]
+fn errors_are_reported_with_exit_code() {
+    let out = Command::new(BIN)
+        .args(["diff", "--bad", "/nonexistent"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let out = Command::new(BIN).args(["nope"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let out = Command::new(BIN)
+        .args([
+            "diff",
+            "--good",
+            "/nonexistent/a",
+            "--bad",
+            "/nonexistent/b",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn redact_stdin() {
+    let mut c = Command::new(BIN)
+        .args(["redact", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"from 192.168.0.9 by bob@example.com\n")
+        .unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "from <IP_1> by <EMAIL_1>\n"
+    );
+}
+
+struct Mcp {
+    child: std::process::Child,
+    out: BufReader<std::process::ChildStdout>,
+    next: u64,
+}
+
+impl Mcp {
+    fn start() -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            out,
+            next: 1,
+        }
+    }
+    fn send(&mut self, v: Value) {
+        let s = self.child.stdin.as_mut().unwrap();
+        writeln!(s, "{v}").unwrap();
+        s.flush().unwrap();
+    }
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["id"], json!(id));
+        v
+    }
+    fn tool(&mut self, name: &str, args: Value) -> (bool, String) {
+        let r = self.call("tools/call", json!({"name": name, "arguments": args}));
+        let res = &r["result"];
+        (
+            res["isError"].as_bool().unwrap(),
+            res["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[test]
+fn mcp_end_to_end() {
+    let (d, truth) = sample();
+    let mut m = Mcp::start();
+    let init = m.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
+    assert_eq!(init["result"]["serverInfo"]["name"], "logfork");
+    m.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let tools = m.call("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["diff_logs", "find_similar_segments", "get_lines"]);
+
+    let base = json!({"good_paths": [p(&d, "good0.log"), p(&d, "good1.log")], "bad_path": p(&d, "bad.log")});
+    let (err, text) = m.tool("diff_logs", base.clone());
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let line = v["first_divergence"]["line"].as_u64().unwrap();
+    assert_eq!(json!(line), truth["bad.log"]["error_line"]);
+
+    let mut a = base.clone();
+    a["start_line"] = json!(line - 40);
+    a["end_line"] = json!(line - 1);
+    let (err, text) = m.tool("find_similar_segments", a);
+    assert!(!err, "{text}");
+    let segs: Value = serde_json::from_str(&text).unwrap();
+    assert!(segs[0]["file"].as_str().unwrap().starts_with("good:"));
+
+    let mut a = base.clone();
+    a["start_line"] = json!(line);
+    a["limit"] = json!(1);
+    let (err, text) = m.tool("get_lines", a);
+    assert!(!err, "{text}");
+    assert!(text.contains("ConscryptEngine"));
+
+    // Errors come back as tool errors, unknown methods as JSON-RPC errors.
+    let (err, _) = m.tool("diff_logs", json!({"good_paths": [], "bad_path": "/x"}));
+    assert!(err);
+    let r = m.call("nope/nope", json!({}));
+    assert_eq!(r["error"]["code"], -32601);
+}
+
+#[test]
+fn mcp_redacts_by_default() {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let good = dir.join("g.log");
+    let bad = dir.join("b.log");
+    std::fs::write(
+        &good,
+        "2024-12-05 10:00:00.000 INFO start\n2024-12-05 10:00:01.000 INFO ok\n",
+    )
+    .unwrap();
+    std::fs::write(&bad, "2024-12-05 10:00:00.000 INFO start\n2024-12-05 10:00:01.000 ERROR auth failed for carol@example.com from 203.0.113.7\n").unwrap();
+    let mut m = Mcp::start();
+    let args = json!({"good_paths": [good.to_str().unwrap()], "bad_path": bad.to_str().unwrap()});
+    let (_, text) = m.tool("diff_logs", args.clone());
+    assert!(
+        !text.contains("carol@example.com") && !text.contains("203.0.113.7"),
+        "{text}"
+    );
+    assert!(text.contains("<EMAIL_1>"), "{text}");
+    let mut a = args;
+    a["redact"] = json!(false);
+    let (_, text) = m.tool("diff_logs", a);
+    assert!(text.contains("carol@example.com"));
+}

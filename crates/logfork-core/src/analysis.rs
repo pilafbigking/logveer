@@ -157,17 +157,30 @@ impl Analysis {
     /// Top-K regions similar to `range` of `source`, searched in every file.
     /// `target_file_idx` in the result is absolute (see module docs);
     /// `preview_first_line` is filled.
+    /// Only other files are searched unless `include_source_file`: the usual
+    /// question is "where is this flow in the other log", and the same file
+    /// tends to repeat its own flows.
     pub fn find_similar(
         &self,
         source: FileRef,
         range: EntryRange,
         top_k: usize,
+        include_source_file: bool,
     ) -> Result<Vec<SegmentMatch>> {
         let src = self.abs(source)?;
         let refs: Vec<&IndexedLogFile> = self.files.iter().collect();
+        let ask = if include_source_file {
+            top_k
+        } else {
+            top_k.saturating_mul(4).saturating_add(16)
+        };
         let mut out =
             self.segment_index()
-                .find_similar(&refs, src, range, top_k, self.anchor.as_ref());
+                .find_similar(&refs, src, range, ask, self.anchor.as_ref());
+        if !include_source_file {
+            out.retain(|m| m.target_file_idx != src);
+            out.truncate(top_k);
+        }
         for m in &mut out {
             if m.preview_first_line.is_empty() {
                 let text =

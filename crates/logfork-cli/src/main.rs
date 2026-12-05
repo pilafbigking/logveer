@@ -1,8 +1,342 @@
-//! `logfork` command line and local MCP server.
-//!
-//! Phase 1, wave 2 fills this in: `diff`, `segments`, `redact`, `mcp` subcommands (see SPEC.md §4).
+//! `logfork` command line and local MCP server (SPEC.md §4).
 
-fn main() {
-    eprintln!("logfork {}: not implemented yet", env!("CARGO_PKG_VERSION"));
-    std::process::exit(2);
+mod mcp;
+mod report;
+
+use logfork_core::analysis::{Analysis, AnalysisOptions, FileRef};
+use logfork_core::diff_engine::DiffConfig;
+use logfork_core::redactor::{Redactor, RedactorConfig};
+use logfork_core::synth::{SynthSpec, generate};
+use report::{Scrub, file_label, first_line};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+logfork — compare a bad log against good baselines
+
+USAGE:
+  logfork diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json]
+  logfork segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
+  logfork lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
+  logfork redact [FILE|-] [--map]
+  logfork sample --out <DIR> [--size-mb N] [--seed N]
+  logfork mcp            (MCP server on stdio, for Claude Code / Cursor)
+
+Files may be plain text, .gz or .zip. Line numbers are 1-based.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let res = match args.first().map(String::as_str) {
+        Some("diff") => cmd_diff(&args[1..]),
+        Some("segments") => cmd_segments(&args[1..]),
+        Some("lines") => cmd_lines(&args[1..]),
+        Some("redact") => cmd_redact(&args[1..]),
+        Some("sample") => cmd_sample(&args[1..]),
+        Some("mcp") => mcp::serve().map_err(|e| e.to_string()),
+        Some("-V" | "--version" | "version") => {
+            println!("logfork {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("-h" | "--help" | "help") | None => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown command {other:?}\n\n{USAGE}")),
+    };
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Minimal flag parser: `--name value`, repeated flags, bare flags, positionals.
+struct Args {
+    pairs: Vec<(String, Option<String>)>,
+    positional: Vec<String>,
+}
+
+const BARE: &[&str] = &["--json", "--map", "--no-redact", "--include-self"];
+
+impl Args {
+    fn parse(a: &[String]) -> Result<Self, String> {
+        let mut pairs = Vec::new();
+        let mut positional = Vec::new();
+        let mut i = 0;
+        while i < a.len() {
+            let k = &a[i];
+            if k.starts_with("--") {
+                if BARE.contains(&k.as_str()) {
+                    pairs.push((k.clone(), None));
+                } else {
+                    let v = a.get(i + 1).ok_or(format!("{k} needs a value"))?;
+                    pairs.push((k.clone(), Some(v.clone())));
+                    i += 1;
+                }
+            } else {
+                positional.push(k.clone());
+            }
+            i += 1;
+        }
+        Ok(Self { pairs, positional })
+    }
+    fn all(&self, k: &str) -> Vec<String> {
+        self.pairs
+            .iter()
+            .filter(|(n, _)| n == k)
+            .filter_map(|(_, v)| v.clone())
+            .collect()
+    }
+    fn one(&self, k: &str) -> Option<String> {
+        self.all(k).pop()
+    }
+    fn req(&self, k: &str) -> Result<String, String> {
+        self.one(k).ok_or(format!("missing {k}"))
+    }
+    fn flag(&self, k: &str) -> bool {
+        self.pairs.iter().any(|(n, _)| n == k)
+    }
+    fn num(&self, k: &str, default: usize) -> Result<usize, String> {
+        self.one(k).map_or(Ok(default), |v| {
+            v.parse().map_err(|_| format!("{k}: not a number"))
+        })
+    }
+}
+
+fn open(a: &Args) -> Result<Analysis, String> {
+    let good: Vec<PathBuf> = a.all("--good").into_iter().map(PathBuf::from).collect();
+    if good.is_empty() {
+        return Err("give at least one --good file".into());
+    }
+    let bad = PathBuf::from(a.req("--bad")?);
+    Analysis::open_paths(&good, &bad, &AnalysisOptions::default()).map_err(|e| e.to_string())
+}
+
+fn print_json(v: &serde_json::Value) -> Result<(), String> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(v).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn cmd_diff(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let top = a.num("--top", 20)?;
+    let mut cfg = DiffConfig::default();
+    if let Some(m) = a.one("--mute") {
+        cfg.muted_templates = m
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.trim()
+                    .parse()
+                    .map_err(|_| format!("--mute: bad id {s:?}"))
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    let an = open(&a)?;
+    let s = an.diff(&cfg);
+    let mut sc = Scrub(None);
+    if a.flag("--json") {
+        return print_json(&report::diff_report(&an, &s, top, &mut sc));
+    }
+
+    let bad = an.bad();
+    println!(
+        "{} good file(s) vs bad: {} entries, {} templates, {} ms",
+        an.n_good(),
+        bad.meta.total_entries,
+        s.total_templates,
+        s.elapsed_ms
+    );
+    match s.first_divergence_bad_entry {
+        Some(e) => println!(
+            "\nFirst divergence: bad line {}\n  {}",
+            bad.entry_raw_line_no[e],
+            first_line(bad, e)
+        ),
+        None => println!("\nNo divergence found."),
+    }
+    if !s.items.is_empty() {
+        println!(
+            "\nDifferences ({} total, top {}):",
+            s.items.len(),
+            top.min(s.items.len())
+        );
+        println!(
+            "  {:>4}  {:<12} {:>6}  {:>9}  {:>7}  {:>8}  pattern",
+            "id", "category", "score", "good", "bad", "line"
+        );
+        for it in s.items.iter().take(top) {
+            let t = &it.template;
+            let line = t
+                .first_bad_entry
+                .map_or("-".to_owned(), |e| bad.entry_raw_line_no[e].to_string());
+            println!(
+                "  {:>4}  {:<12} {:>6.1}  {:>9}  {:>7}  {:>8}  {}",
+                t.template_id,
+                format!("{:?}", it.category),
+                it.severity_score,
+                format!(
+                    "{}({}/{})",
+                    t.good_count, t.good_file_coverage, t.good_total_files
+                ),
+                t.bad_count,
+                line,
+                report::truncate(&t.pattern)
+            );
+            for d in &t.numeric_drifts {
+                println!(
+                    "{:>58}token {}: mean {:.1} -> {:.1}, max {} -> {}",
+                    "", d.slot_index, d.good_mean, d.bad_mean, d.good_max, d.bad_max
+                );
+            }
+        }
+    }
+    if !s.timing_anomalies.is_empty() {
+        println!("\nTiming regressions ({} total):", s.timing_anomalies.len());
+        for t in s.timing_anomalies.iter().take(top) {
+            println!(
+                "  {:>6} ms -> {:>6} ms (x{:.1})  bad lines {}-{}\n      {}\n   -> {}",
+                t.good_delta_ms,
+                t.bad_delta_ms,
+                t.ratio,
+                bad.entry_raw_line_no[t.bad_entry_pair.0],
+                bad.entry_raw_line_no[t.bad_entry_pair.1],
+                report::truncate(&t.from_pattern),
+                report::truncate(&t.to_pattern)
+            );
+        }
+    }
+    if !s.items.is_empty() {
+        println!("\nMute noisy templates with --mute ID,ID");
+    }
+    Ok(())
+}
+
+fn parse_line_range(s: &str) -> Result<(usize, usize), String> {
+    let (a, b) = s.split_once(':').ok_or("--lines wants START:END")?;
+    let a: usize = a.parse().map_err(|_| "--lines: bad START")?;
+    let b: usize = b.parse().map_err(|_| "--lines: bad END")?;
+    if a == 0 || b < a {
+        return Err("--lines: need 1 <= START <= END".into());
+    }
+    Ok((a, b))
+}
+
+/// Entry range covering 1-based inclusive raw lines.
+fn entries_for_lines(
+    an: &Analysis,
+    f: FileRef,
+    (a, b): (usize, usize),
+) -> Result<(usize, usize), String> {
+    let s = an.entry_at_line(f, a).map_err(|e| e.to_string())?;
+    let e = an.entry_at_line(f, b).map_err(|e| e.to_string())? + 1;
+    Ok((s, e))
+}
+
+fn cmd_segments(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let an = open(&a)?;
+    let src = report::parse_file_label(&a.one("--source").unwrap_or_else(|| "bad".into()))?;
+    let range = entries_for_lines(&an, src, parse_line_range(&a.req("--lines")?)?)?;
+    let ms = an
+        .find_similar(src, range, a.num("--top", 5)?, a.flag("--include-self"))
+        .map_err(|e| e.to_string())?;
+    let mut sc = Scrub(None);
+    if a.flag("--json") {
+        return print_json(&report::segments_report(&an, &ms, &mut sc));
+    }
+    if ms.is_empty() {
+        println!("No similar region found.");
+    }
+    for m in &ms {
+        println!(
+            "{:<8} lines {:>8}-{:<8} similarity {:.3}  {}",
+            file_label(an.file_ref(m.target_file_idx)),
+            m.target_start_line,
+            m.target_end_line,
+            m.similarity_score,
+            report::truncate(&m.preview_first_line)
+        );
+    }
+    Ok(())
+}
+
+fn cmd_lines(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let an = open(&a)?;
+    let f = report::parse_file_label(&a.req("--file")?)?;
+    let from = a.num("--from", 1)?;
+    let e = an.entry_at_line(f, from).map_err(|e| e.to_string())?;
+    let module = a.one("--module");
+    let items = an
+        .lines_page(f, e, a.num("--limit", 50)?, module.as_deref())
+        .map_err(|e| e.to_string())?;
+    for l in items {
+        println!("{:>8}  {}", l.line_no, l.text);
+    }
+    Ok(())
+}
+
+fn cmd_redact(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let mut text = String::new();
+    match a.positional.first().map(String::as_str) {
+        None | Some("-") => {
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())?;
+        }
+        Some(p) => {
+            let bytes = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+            text = String::from_utf8_lossy(&bytes).into_owned();
+        }
+    }
+    let mut r = Redactor::new(RedactorConfig::default()).map_err(|e| e.to_string())?;
+    let out = r.redact(&text);
+    std::io::stdout()
+        .write_all(out.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if a.flag("--map") {
+        for (k, ph, orig) in r.mappings() {
+            eprintln!("{ph}\t{k:?}\t{orig}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_sample(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let out = PathBuf::from(a.req("--out")?);
+    let mb = a.num("--size-mb", 5)?;
+    let seed = a.num("--seed", 1)? as u64;
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut truths = serde_json::Map::new();
+    for (name, spec) in [
+        ("good0.log", SynthSpec::good(seed * 10 + 1, mb << 20)),
+        ("good1.log", SynthSpec::good(seed * 10 + 2, mb << 20)),
+        ("bad.log", SynthSpec::bad(seed * 10 + 3, (mb << 20) * 3 / 2)),
+    ] {
+        let p = out.join(name);
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&p).map_err(|e| e.to_string())?);
+        let t = generate(&spec, &mut w).map_err(|e| e.to_string())?;
+        truths.insert(
+            name.into(),
+            serde_json::to_value(&t).map_err(|e| e.to_string())?,
+        );
+        println!("wrote {}", p.display());
+    }
+    let tp = out.join("truth.json");
+    std::fs::write(
+        &tp,
+        serde_json::to_string_pretty(&truths).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    println!("wrote {}", tp.display());
+    Ok(())
 }

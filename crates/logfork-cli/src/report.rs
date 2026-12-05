@@ -1,0 +1,179 @@
+//! Compact JSON views of analysis results, shared by `--json` output and
+//! the MCP tools. Every text field can pass through a redactor.
+
+use logfork_core::analysis::{Analysis, FileRef};
+use logfork_core::indexer::read_entry_text;
+use logfork_core::models::{DiffSummary, IndexedLogFile, RawLineItem, SegmentMatch};
+use logfork_core::redactor::Redactor;
+use serde_json::{Value, json};
+
+const MAX_TEXT: usize = 300;
+
+/// Applies redaction when enabled.
+pub struct Scrub(pub Option<Redactor>);
+
+impl Scrub {
+    pub fn s(&mut self, text: &str) -> String {
+        match &mut self.0 {
+            Some(r) => r.redact(text),
+            None => text.to_owned(),
+        }
+    }
+}
+
+pub fn file_label(r: FileRef) -> String {
+    match r {
+        FileRef::Good(i) => format!("good:{i}"),
+        FileRef::Bad => "bad".to_owned(),
+    }
+}
+
+pub fn parse_file_label(s: &str) -> Result<FileRef, String> {
+    if s == "bad" {
+        return Ok(FileRef::Bad);
+    }
+    if let Some(n) = s.strip_prefix("good:") {
+        return n
+            .parse()
+            .map(FileRef::Good)
+            .map_err(|_| format!("bad file label {s:?}"));
+    }
+    if s == "good" {
+        return Ok(FileRef::Good(0));
+    }
+    Err(format!("file must be \"bad\" or \"good:N\", got {s:?}"))
+}
+
+/// First line of an entry, truncated.
+pub fn first_line(f: &IndexedLogFile, entry: usize) -> String {
+    let t = read_entry_text(f, entry).unwrap_or_default();
+    let line = t.lines().next().unwrap_or("");
+    truncate(line)
+}
+
+pub fn truncate(s: &str) -> String {
+    if s.len() <= MAX_TEXT {
+        return s.to_owned();
+    }
+    let mut end = MAX_TEXT;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) -> Value {
+    let bad = a.bad();
+    let div = s.first_divergence_bad_entry.map(|e| {
+        json!({
+            "entry": e,
+            "line": bad.entry_raw_line_no[e],
+            "text": sc.s(&first_line(bad, e)),
+        })
+    });
+    let items: Vec<Value> = s
+        .items
+        .iter()
+        .take(top)
+        .map(|it| {
+            let t = &it.template;
+            let mut v = json!({
+                "template_id": t.template_id,
+                "category": format!("{:?}", it.category),
+                "severity": (it.severity_score * 100.0).round() / 100.0,
+                "pattern": sc.s(&truncate(&t.pattern)),
+                "good_count": t.good_count,
+                "good_coverage": format!("{}/{}", t.good_file_coverage, t.good_total_files),
+                "bad_count": t.bad_count,
+            });
+            if let Some(e) = t.first_bad_entry {
+                v["first_bad_line"] = json!(bad.entry_raw_line_no[e]);
+                v["first_bad_text"] = json!(sc.s(&first_line(bad, e)));
+            } else if let Some((fi, e)) = t.first_good_entry {
+                let gf = &a.good()[fi];
+                v["first_good"] = json!(format!("good:{fi}:{}", gf.entry_raw_line_no[e]));
+                v["first_good_text"] = json!(sc.s(&first_line(gf, e)));
+            }
+            if !t.numeric_drifts.is_empty() {
+                v["numeric_drifts"] = json!(
+                    t.numeric_drifts
+                        .iter()
+                        .map(|d| json!({
+                            "token": d.slot_index,
+                            "good_mean": round2(d.good_mean),
+                            "bad_mean": round2(d.bad_mean),
+                            "good_max": d.good_max,
+                            "bad_max": d.bad_max,
+                        }))
+                        .collect::<Vec<_>>()
+                );
+            }
+            v
+        })
+        .collect();
+    let timing: Vec<Value> = s
+        .timing_anomalies
+        .iter()
+        .take(top)
+        .map(|t| {
+            json!({
+                "from": sc.s(&truncate(&t.from_pattern)),
+                "to": sc.s(&truncate(&t.to_pattern)),
+                "good_ms": t.good_delta_ms,
+                "bad_ms": t.bad_delta_ms,
+                "ratio": (t.ratio * 10.0).round() / 10.0,
+                "bad_lines": [bad.entry_raw_line_no[t.bad_entry_pair.0], bad.entry_raw_line_no[t.bad_entry_pair.1]],
+            })
+        })
+        .collect();
+    json!({
+        "files": {
+            "good": s.good_metas.iter().map(|m| json!({"path": sc.s(&m.path), "entries": m.total_entries, "lines": m.total_raw_lines})).collect::<Vec<_>>(),
+            "bad": {"path": sc.s(&s.bad_meta.path), "entries": s.bad_meta.total_entries, "lines": s.bad_meta.total_raw_lines},
+        },
+        "elapsed_ms": s.elapsed_ms,
+        "templates": s.total_templates,
+        "first_divergence": div,
+        "items_total": s.items.len(),
+        "items": items,
+        "timing_total": s.timing_anomalies.len(),
+        "timing": timing,
+    })
+}
+
+pub fn segments_report(a: &Analysis, ms: &[SegmentMatch], sc: &mut Scrub) -> Value {
+    json!(
+        ms.iter()
+            .map(|m| json!({
+                "file": file_label(a.file_ref(m.target_file_idx)),
+                "start_line": m.target_start_line,
+                "end_line": m.target_end_line,
+                "start_entry": m.target_start_entry,
+                "end_entry": m.target_end_entry,
+                "similarity": (m.similarity_score * 1000.0).round() / 1000.0,
+                "matched_templates": m.matched_template_count,
+                "rel_time_ms": m.rel_time_ms,
+                "preview": sc.s(&truncate(&m.preview_first_line)),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+pub fn lines_report(items: &[RawLineItem], sc: &mut Scrub) -> Value {
+    json!(
+        items
+            .iter()
+            .map(|l| json!({
+                "line": l.line_no,
+                "entry": l.entry_idx,
+                "rel_ms": l.rel_time_ms,
+                "module": l.module,
+                "text": sc.s(&l.text),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
