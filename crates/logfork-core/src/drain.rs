@@ -187,8 +187,17 @@ fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<f32> {
     if tpl.is_empty() {
         return Some(1.0);
     }
+    // Positions that are variables on both sides (timestamps, node ids in a
+    // header the prefix parser did not strip) say nothing about whether two
+    // messages are alike: leave them out, or a long variable header makes
+    // every message with the same few words look 50 % similar.
     let mut same = 0usize;
+    let mut counted = 0usize;
     for (t, m) in tpl.iter().zip(msg) {
+        if matches!((t, m), (TTok::Wild, MTok::Wild)) {
+            continue;
+        }
+        counted += 1;
         let agree = match (t, m) {
             (TTok::Wild, _) => true,
             (TTok::Lit(a), MTok::Lit(b)) => &**a == *b,
@@ -202,7 +211,10 @@ fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<f32> {
             return None;
         }
     }
-    Some(same as f32 / tpl.len() as f32)
+    if counted == 0 {
+        return Some(1.0);
+    }
+    Some(same as f32 / counted as f32)
 }
 
 fn merge_into(tpl: &mut [TTok], msg: &[MTok<'_>]) -> bool {
@@ -606,6 +618,18 @@ mod tests {
             dr.assign(0, "alpha beta gamma"),
             dr.assign(0, "alpha delta epsilon")
         );
+    }
+
+    #[test]
+    fn variable_header_does_not_glue_different_messages() {
+        let mut dr = d();
+        let h = "1118811265 2005.06.14 R36-M0-N9-C:J12-U11 2005-06-14-21.54.25.815220 R36-M0-N9-C:J12-U11 RAS KERNEL FATAL";
+        let a = dr.assign(0, &format!("{h} data TLB error interrupt"));
+        let b = dr.assign(0, &format!("{h} rts panic! - stopping"));
+        assert_ne!(a, b);
+        // Same message, different header values: still one template.
+        let h2 = "1118811999 2005.06.15 R27-M0-NF-C:J16-U11 2005-06-15-23.02.14.102364 R27-M0-NF-C:J16-U11 RAS KERNEL FATAL";
+        assert_eq!(dr.assign(1, &format!("{h2} data TLB error interrupt")), a);
     }
 
     #[test]
