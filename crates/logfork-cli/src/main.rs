@@ -25,7 +25,8 @@ USAGE:
 
 diff, segments and lines also take a filter, applied to every file before comparing:
   --app NAME   keep an Android app's processes (pids found per file from
-               \"Start proc <pid>:NAME\"; record from before the app starts)
+               \"Start proc <pid>:NAME\"; record from before the app starts).
+               --app auto picks the app started and shown in every run.
   --pid N      keep a process id        --tag T   keep a tag / module
 Each may repeat or take a comma list; an entry is kept when it matches any.
 Use it on whole-device logs (full adb logcat): background noise from other
@@ -187,6 +188,9 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
         s.total_templates,
         s.elapsed_ms
     );
+    if let Some(app) = an.guessed_app() {
+        println!("  --app auto: {app}");
+    }
     for (i, f) in an.filter_stats().iter().enumerate() {
         let label = if i < an.n_good() {
             format!("good:{i}")
@@ -196,6 +200,11 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
         println!(
             "  filter {label}: kept {} of {} entries, pids {:?}",
             f.kept_entries, f.total_entries, f.pids
+        );
+    }
+    if let Some(app) = an.suggest_app().ok().flatten() {
+        println!(
+            "\nHint: {app} is started in every run. On whole-device logs, compare only it:\n  add --app {app}  (or --app auto)"
         );
     }
     match s.first_divergence_bad_entry {

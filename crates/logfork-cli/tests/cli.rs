@@ -328,6 +328,12 @@ fn diff_app_filter() {
     assert_eq!(v["filter"][3]["file"], "bad");
     assert_eq!(v["filter"][3]["pids"], json!([2300]));
 
+    assert_eq!(all["suggested_app"], "com.example.app");
+    assert!(v.get("suggested_app").is_none(), "no hint once filtered");
+    let auto = diff_json(&d, &["--app", "auto"]);
+    assert_eq!(auto["guessed_app"], "com.example.app");
+    assert_eq!(auto["items_total"], 1);
+
     let t = diff_json(&d, &["--tag", "AppNet,Other"]);
     assert_eq!(t["items_total"], 1);
 
@@ -370,6 +376,13 @@ fn mcp_filter() {
         "cache must not reuse the unfiltered analysis"
     );
     assert_eq!(f["items_total"], 1);
+    assert_eq!(all["suggested_app"], "com.example.app");
+    let mut auto = base.clone();
+    auto["filter"] = json!({"apps": ["auto"]});
+    let (err, a) = m.tool("diff_logs", auto);
+    assert!(!err, "{a}");
+    let a: Value = serde_json::from_str(&a).unwrap();
+    assert_eq!(a["guessed_app"], "com.example.app");
     args["filter"] = json!({"pids": ["x"]});
     let (err, msg) = m.tool("diff_logs", args);
     assert!(err && msg.contains("filter"), "{msg}");

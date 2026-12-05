@@ -561,7 +561,7 @@ fn validate_ipv4(t: &str, s: usize, e: usize) -> Option<(usize, usize, RedactKin
     Some((s, e, RedactKind::Ipv4))
 }
 
-/// `v1.2.3.4`, `version 1.2.3.4`, `Version: 1.2.3.4`, `appVersion="1.2.3.4"`.
+/// `v1.2.3.4`, `version 1.2.3.4`, `Version: 1.2.3.4`, `appVersion="1.2.3.4"`, `versionName=1.2.3.4`.
 fn preceded_by_version_word(b: &[u8], s: usize) -> bool {
     let mut i = s;
     let mut skipped = 0;
@@ -579,7 +579,7 @@ fn preceded_by_version_word(b: &[u8], s: usize) -> bool {
         .map(|c| c.to_ascii_lowercase() as char)
         .collect();
     // The token may end in '.', as in `ver. 1.2.3.4`; letters before it count.
-    matches!(word.as_str(), "v" | "ver" | "fw" | "firmware") || word.ends_with("version")
+    matches!(word.as_str(), "v" | "ver" | "fw" | "firmware") || word.contains("version")
 }
 
 fn luhn_ok(digits: &[u8]) -> bool {

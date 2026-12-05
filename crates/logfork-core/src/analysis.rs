@@ -40,6 +40,7 @@ pub struct EntryFilter {
     /// App / process names, e.g. `com.android.chrome`. Their pids are found
     /// per file from Android `Start proc <pid>:<name>` lines, so each run's
     /// own pids are used; sub-processes (`<name>:sandboxed_process0`) count.
+    /// `"auto"` picks the app with [`guess_app`].
     #[serde(default)]
     pub apps: Vec<String>,
     /// Process ids, same in every file.
@@ -90,6 +91,7 @@ pub struct Analysis {
     anchor: Option<AlignmentAnchor>,
     index_ms: u64,
     filter_stats: Vec<FilterStat>,
+    guessed_app: Option<String>,
 }
 
 impl Analysis {
@@ -104,24 +106,52 @@ impl Analysis {
         let n_good = good.len();
         let mut files = Vec::with_capacity(n_good + 1);
         let mut filter_stats = Vec::new();
-        for (i, input) in good.into_iter().chain(std::iter::once(bad)).enumerate() {
-            let o = IndexOptions {
-                file_idx: i,
-                ..opts.index.clone()
-            };
-            let f = if opts.filter.is_empty() {
-                match input {
-                    Input::Path(p) => indexer::index_path(&p, &o, &mut drain),
+        let mut guessed_app = None;
+        let opt = |i: usize| IndexOptions {
+            file_idx: i,
+            ..opts.index.clone()
+        };
+        let inputs = good.into_iter().chain(std::iter::once(bad));
+        if opts.filter.is_empty() {
+            for (i, input) in inputs.enumerate() {
+                files.push(match input {
+                    Input::Path(p) => indexer::index_path(&p, &opt(i), &mut drain),
                     Input::Bytes { name, bytes } => {
-                        indexer::index_bytes(&name, bytes, &o, &mut drain)
+                        indexer::index_bytes(&name, bytes, &opt(i), &mut drain)
                     }
-                }?
-            } else {
-                let (f, stat) = index_filtered(input, &opts.filter, &o, &mut drain)?;
+                }?);
+            }
+        } else {
+            // Pass 1: split every file into entries (templates not needed).
+            let mut fulls = Vec::with_capacity(n_good + 1);
+            for (i, input) in inputs.enumerate() {
+                fulls.push(match input {
+                    Input::Path(p) => indexer::index_path(&p, &opt(i), &mut NoTemplates),
+                    Input::Bytes { name, bytes } => {
+                        indexer::index_bytes(&name, bytes, &opt(i), &mut NoTemplates)
+                    }
+                }?);
+            }
+            let mut filter = opts.filter.clone();
+            if filter.apps.iter().any(|a| a == AUTO_APP) {
+                let refs: Vec<&IndexedLogFile> = fulls.iter().collect();
+                let app = guess_app(&refs)?.ok_or_else(|| {
+                    CoreError::InvalidArgument(
+                        "app \"auto\": no app is started (`Start proc`) in every file, \
+                         or two are equally likely; name it, or pass pids / tags"
+                            .into(),
+                    )
+                })?;
+                filter.apps.retain(|a| a != AUTO_APP);
+                filter.apps.push(app.clone());
+                guessed_app = Some(app);
+            }
+            // Pass 2: keep the selected entries, cluster them.
+            for (i, full) in fulls.into_iter().enumerate() {
+                let (f, stat) = index_filtered(full, &filter, &opt(i), &mut drain)?;
                 filter_stats.push(stat);
-                f
-            };
-            files.push(f);
+                files.push(f);
+            }
         }
         Ok(Self {
             files,
@@ -131,6 +161,7 @@ impl Analysis {
             anchor: None,
             index_ms: t.elapsed().as_millis() as u64,
             filter_stats,
+            guessed_app,
         })
     }
 
@@ -167,6 +198,19 @@ impl Analysis {
     /// Per file (good files then bad) when a filter was set, else empty.
     pub fn filter_stats(&self) -> &[FilterStat] {
         &self.filter_stats
+    }
+    /// The app `"auto"` resolved to, if it was asked for.
+    pub fn guessed_app(&self) -> Option<&str> {
+        self.guessed_app.as_deref()
+    }
+    /// For an unfiltered analysis of Android logs: the app that would be
+    /// chosen by `"auto"` (see [`guess_app`]). A hint for whole-device logs,
+    /// where comparing only that app removes most of the noise.
+    pub fn suggest_app(&self) -> Result<Option<String>> {
+        if !self.filter_stats.is_empty() {
+            return Ok(None);
+        }
+        guess_app(&self.files.iter().collect::<Vec<_>>())
     }
 
     /// Absolute file index for a user-facing reference.
@@ -359,16 +403,69 @@ fn start_proc_re() -> &'static regex::Regex {
 /// splits the file into entries (any format, compressed or not), the kept
 /// entries are indexed again from memory through the shared `drain`, and
 /// their line numbers are mapped back to the original file.
+/// `apps` value that asks for [`guess_app`].
+pub const AUTO_APP: &str = "auto";
+
+fn launch_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"(?:START u0 \{[^}]*cmp=|Displayed )([\w.]+)/").expect("valid regex")
+    })
+}
+
+/// Guess the app under test in Android logcat: among the apps whose process
+/// is started (`Start proc <pid>:<app>`) in *every* file, the one most often
+/// brought to the foreground (`START u0 {... cmp=<app>/...}`, `Displayed
+/// <app>/`), then the most often started. `None` when no app is started in
+/// every file or the best two tie. Reads only `Activity*` tagged entries.
+pub fn guess_app(files: &[&IndexedLogFile]) -> Result<Option<String>> {
+    use std::collections::HashMap;
+    let mut per_file: Vec<HashMap<String, (u32, u32)>> = Vec::with_capacity(files.len());
+    for f in files {
+        let mut m: HashMap<String, (u32, u32)> = HashMap::new();
+        for (i, module) in f.entry_modules.iter().enumerate() {
+            if !module.as_deref().is_some_and(|t| t.starts_with("Activity")) {
+                continue;
+            }
+            let t = indexer::read_entry_text(f, i)?;
+            for c in start_proc_re().captures_iter(&t) {
+                m.entry(c[2].to_owned()).or_default().0 += 1;
+            }
+            for c in launch_re().captures_iter(&t) {
+                m.entry(c[1].to_owned()).or_default().1 += 1;
+            }
+        }
+        per_file.push(m);
+    }
+    let Some((first, rest)) = per_file.split_first() else {
+        return Ok(None);
+    };
+    let mut scored: Vec<(u32, u32, &String)> = first
+        .iter()
+        .filter(|&(app, &(s, _))| s > 0 && rest.iter().all(|m| m.get(app).is_some_and(|x| x.0 > 0)))
+        .map(|(app, _)| {
+            let (s, fg) = per_file
+                .iter()
+                .filter_map(|m| m.get(app))
+                .fold((0, 0), |(a, b), &(s, f)| (a + s, b + f));
+            (fg, s, app)
+        })
+        .collect();
+    scored.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(b.2)));
+    Ok(match scored.as_slice() {
+        [] => None,
+        [one] => Some(one.2.clone()),
+        [a, b, ..] if (a.0, a.1) == (b.0, b.1) => None,
+        [a, ..] => Some(a.2.clone()),
+    })
+}
+
 fn index_filtered(
-    input: Input,
+    full: IndexedLogFile,
     filter: &EntryFilter,
     o: &IndexOptions,
     drain: &mut Drain,
 ) -> Result<(IndexedLogFile, FilterStat)> {
-    let full = match input {
-        Input::Path(p) => indexer::index_path(&p, o, &mut NoTemplates),
-        Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, &mut NoTemplates),
-    }?;
     let n = full.entry_offsets.len();
     let texts = indexer::read_entry_texts(&full, 0, n)?;
 

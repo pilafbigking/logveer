@@ -139,6 +139,16 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
         "timing_total": s.timing_anomalies.len(),
         "timing": timing,
     });
+    if let Some(app) = a.guessed_app() {
+        out["guessed_app"] = json!(app);
+    }
+    if let Some(app) = a.suggest_app().ok().flatten() {
+        out["suggested_app"] = json!(app);
+        out["hint"] = json!(format!(
+            "Android logs with many processes: {app} is started in every run. \
+             Comparing only it usually removes most of the noise (filter apps [\"{app}\"] or [\"auto\"])."
+        ));
+    }
     if !a.filter_stats().is_empty() {
         out["filter"] = json!(
             a.filter_stats()

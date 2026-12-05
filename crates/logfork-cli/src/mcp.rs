@@ -59,7 +59,7 @@ fn paths_schema() -> Value {
         "filter": {"type": "object",
                    "description": "Compare only some processes / tags (an entry is kept when it matches any). Use it on whole-device logs such as a full adb logcat, where other apps' background activity otherwise dominates. Line numbers stay those of the original files.",
                    "properties": {
-                       "apps": {"type": "array", "items": {"type": "string"}, "description": "Android package / process names; pids are found per file from 'Start proc <pid>:<name>' lines."},
+                       "apps": {"type": "array", "items": {"type": "string"}, "description": "Android package / process names; pids are found per file from 'Start proc <pid>:<name>' lines. \"auto\" picks the app started and brought to the foreground in every run (diff_logs without a filter reports it as suggested_app)."},
                        "pids": {"type": "array", "items": {"type": "integer"}},
                        "tags": {"type": "array", "items": {"type": "string"}, "description": "Logcat tags / syslog programs / [module] names, exact."}
                    }},

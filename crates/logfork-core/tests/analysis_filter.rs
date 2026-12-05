@@ -151,3 +151,116 @@ fn unknown_app_is_an_error() {
     let e = Analysis::open(good, bad, &opts).err().unwrap().to_string();
     assert!(e.contains("Start proc"), "{e}");
 }
+
+fn logcat(lines: &[(u32, &str, &str)]) -> Vec<u8> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, (pid, tag, msg))| {
+            format!("12-05 10:00:00.{i:03}  {pid:5}  {pid:5} I {tag}: {msg}\n")
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+#[test]
+fn auto_app_picks_the_app_launched_in_every_run() {
+    let a = open(EntryFilter {
+        apps: vec!["auto".into()],
+        ..Default::default()
+    });
+    assert_eq!(a.guessed_app(), Some("com.example.app"));
+    assert_eq!(a.diff(&DiffConfig::default()).items.len(), 1);
+    // Unfiltered: the same app is offered as a hint.
+    let u = open(EntryFilter::default());
+    assert_eq!(u.suggest_app().unwrap().as_deref(), Some("com.example.app"));
+    assert_eq!(u.guessed_app(), None);
+}
+
+#[test]
+fn auto_app_prefers_foreground_and_needs_every_file() {
+    let run = |main: u32, extra: Option<&str>| {
+        let mut l = vec![
+            (
+                1000,
+                "ActivityManager",
+                "Start proc 900:com.vendor.sync/u0a9 for service".to_owned(),
+            ),
+            (
+                1000,
+                "ActivityManager",
+                format!("Start proc {main}:com.example.app/u0a1 for activity"),
+            ),
+            (
+                1000,
+                "ActivityTaskManager",
+                "START u0 {act=android.intent.action.VIEW cmp=com.example.app/.Main} result code=0"
+                    .to_owned(),
+            ),
+            (
+                1000,
+                "ActivityTaskManager",
+                "Displayed com.example.app/.Main for user 0: +312ms".to_owned(),
+            ),
+            (main, "App", "hello".to_owned()),
+        ];
+        if let Some(x) = extra {
+            l.push((
+                1000,
+                "ActivityManager",
+                format!("Start proc 950:{x}/u0a5 for broadcast"),
+            ));
+        }
+        let l: Vec<(u32, &str, &str)> = l.iter().map(|(p, t, m)| (*p, *t, m.as_str())).collect();
+        logcat(&l)
+    };
+    // com.vendor.sync is started in every file too, but never shown.
+    let good = vec![
+        Input::Bytes {
+            name: "g0".into(),
+            bytes: run(2000, Some("com.once")),
+        },
+        Input::Bytes {
+            name: "g1".into(),
+            bytes: run(2100, None),
+        },
+    ];
+    let bad = Input::Bytes {
+        name: "b".into(),
+        bytes: run(2200, None),
+    };
+    let opts = AnalysisOptions {
+        filter: EntryFilter {
+            apps: vec!["auto".into()],
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let a = Analysis::open(good, bad, &opts).unwrap();
+    assert_eq!(a.guessed_app(), Some("com.example.app"));
+    assert_eq!(a.filter_stats()[2].pids, vec![2200]);
+
+    // No app started in every file: auto is an error, no hint.
+    let only = |pid: u32, app: &str| {
+        let m = format!("Start proc {pid}:{app}/u0a1 for activity");
+        logcat(&[(1000, "ActivityManager", m.as_str()), (pid, "App", "hi")])
+    };
+    let mk = || {
+        (
+            vec![Input::Bytes {
+                name: "g".into(),
+                bytes: only(10, "com.a"),
+            }],
+            Input::Bytes {
+                name: "b".into(),
+                bytes: only(11, "com.b"),
+            },
+        )
+    };
+    let (g, b) = mk();
+    let e = Analysis::open(g, b, &opts).err().unwrap().to_string();
+    assert!(e.contains("auto"), "{e}");
+    let (g, b) = mk();
+    let u = Analysis::open(g, b, &AnalysisOptions::default()).unwrap();
+    assert_eq!(u.suggest_app().unwrap(), None);
+}
