@@ -55,8 +55,8 @@ def timed(cmd):
     return p.stdout, round(wall), round(rss, 1) if rss else None
 
 
-def run_logfork(goods, bad):
-    args = [LOGFORK, "diff", "--json", "--top", "200"]
+def run_logfork(goods, bad, extra=()):
+    args = [LOGFORK, "diff", "--json", "--top", "200", *extra]
     for g in goods:
         args += ["--good", g]
     out, wall, rss = timed(args + ["--bad", bad])

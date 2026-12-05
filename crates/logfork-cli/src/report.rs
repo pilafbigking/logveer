@@ -126,7 +126,7 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
             })
         })
         .collect();
-    json!({
+    let mut out = json!({
         "files": {
             "good": s.good_metas.iter().map(|m| json!({"path": sc.s(&m.path), "entries": m.total_entries, "lines": m.total_raw_lines})).collect::<Vec<_>>(),
             "bad": {"path": sc.s(&s.bad_meta.path), "entries": s.bad_meta.total_entries, "lines": s.bad_meta.total_raw_lines},
@@ -138,7 +138,22 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
         "items": items,
         "timing_total": s.timing_anomalies.len(),
         "timing": timing,
-    })
+    });
+    if !a.filter_stats().is_empty() {
+        out["filter"] = json!(
+            a.filter_stats()
+                .iter()
+                .enumerate()
+                .map(|(i, f)| json!({
+                    "file": file_label(a.file_ref(i)),
+                    "kept_entries": f.kept_entries,
+                    "total_entries": f.total_entries,
+                    "pids": f.pids,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    out
 }
 
 pub fn segments_report(a: &Analysis, ms: &[SegmentMatch], sc: &mut Scrub) -> Value {

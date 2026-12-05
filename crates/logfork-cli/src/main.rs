@@ -3,7 +3,7 @@
 mod mcp;
 mod report;
 
-use logfork_core::analysis::{Analysis, AnalysisOptions, FileRef};
+use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef};
 use logfork_core::diff_engine::DiffConfig;
 use logfork_core::redactor::{Redactor, RedactorConfig};
 use logfork_core::synth::{SynthSpec, generate};
@@ -23,7 +23,16 @@ USAGE:
   logfork sample --out <DIR> [--size-mb N] [--seed N]
   logfork mcp            (MCP server on stdio, for Claude Code / Cursor)
 
-Files may be plain text, .gz or .zip. Line numbers are 1-based.";
+diff, segments and lines also take a filter, applied to every file before comparing:
+  --app NAME   keep an Android app's processes (pids found per file from
+               \"Start proc <pid>:NAME\"; record from before the app starts)
+  --pid N      keep a process id        --tag T   keep a tag / module
+Each may repeat or take a comma list; an entry is kept when it matches any.
+Use it on whole-device logs (full adb logcat): background noise from other
+apps otherwise dominates the result.
+
+Files may be plain text, .gz or .zip. Line numbers are 1-based and always
+refer to the original files.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -106,13 +115,38 @@ impl Args {
     }
 }
 
+fn list(a: &Args, k: &str) -> Vec<String> {
+    a.all(k)
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn filter(a: &Args) -> Result<EntryFilter, String> {
+    Ok(EntryFilter {
+        apps: list(a, "--app"),
+        pids: list(a, "--pid")
+            .iter()
+            .map(|s| s.parse().map_err(|_| format!("--pid: bad pid {s:?}")))
+            .collect::<Result<_, _>>()?,
+        tags: list(a, "--tag"),
+    })
+}
+
 fn open(a: &Args) -> Result<Analysis, String> {
     let good: Vec<PathBuf> = a.all("--good").into_iter().map(PathBuf::from).collect();
     if good.is_empty() {
         return Err("give at least one --good file".into());
     }
     let bad = PathBuf::from(a.req("--bad")?);
-    Analysis::open_paths(&good, &bad, &AnalysisOptions::default()).map_err(|e| e.to_string())
+    let opts = AnalysisOptions {
+        filter: filter(a)?,
+        ..AnalysisOptions::default()
+    };
+    Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())
 }
 
 fn print_json(v: &serde_json::Value) -> Result<(), String> {
@@ -153,6 +187,17 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
         s.total_templates,
         s.elapsed_ms
     );
+    for (i, f) in an.filter_stats().iter().enumerate() {
+        let label = if i < an.n_good() {
+            format!("good:{i}")
+        } else {
+            "bad".into()
+        };
+        println!(
+            "  filter {label}: kept {} of {} entries, pids {:?}",
+            f.kept_entries, f.total_entries, f.pids
+        );
+    }
     match s.first_divergence_bad_entry {
         Some(e) => println!(
             "\nFirst divergence: bad line {}\n  {}",

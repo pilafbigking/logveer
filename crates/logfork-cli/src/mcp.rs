@@ -6,7 +6,7 @@
 //! for and unchanged on disk.
 
 use crate::report::{self, Scrub};
-use logfork_core::analysis::{Analysis, AnalysisOptions};
+use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
 use logfork_core::diff_engine::DiffConfig;
 use logfork_core::redactor::{Redactor, RedactorConfig};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 const PROTOCOL: &str = "2025-06-18";
 
-type Key = Vec<(PathBuf, u64, Option<SystemTime>)>;
+type Key = (Vec<(PathBuf, u64, Option<SystemTime>)>, EntryFilter);
 
 struct Server {
     cached: Option<(Key, Analysis)>,
@@ -56,6 +56,13 @@ fn paths_schema() -> Value {
         "good_paths": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                        "description": "Absolute paths of logs from runs that worked (baselines). Plain, .gz or .zip."},
         "bad_path": {"type": "string", "description": "Absolute path of the log from the failing run."},
+        "filter": {"type": "object",
+                   "description": "Compare only some processes / tags (an entry is kept when it matches any). Use it on whole-device logs such as a full adb logcat, where other apps' background activity otherwise dominates. Line numbers stay those of the original files.",
+                   "properties": {
+                       "apps": {"type": "array", "items": {"type": "string"}, "description": "Android package / process names; pids are found per file from 'Start proc <pid>:<name>' lines."},
+                       "pids": {"type": "array", "items": {"type": "integer"}},
+                       "tags": {"type": "array", "items": {"type": "string"}, "description": "Logcat tags / syslog programs / [module] names, exact."}
+                   }},
         "redact": {"type": "boolean", "default": true,
                    "description": "Mask IPs, emails, tokens, IMEI/IMSI, MACs and user names before returning."}
     })
@@ -166,15 +173,23 @@ impl Server {
                 .and_then(Value::as_str)
                 .ok_or("bad_path is required")?,
         );
-        let mut key: Key = Vec::new();
+        let filter: EntryFilter = match args.get("filter") {
+            None | Some(Value::Null) => EntryFilter::default(),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("filter: {e}"))?,
+        };
+        let mut files = Vec::new();
         for p in good.iter().chain(std::iter::once(&bad)) {
             let m = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            key.push((p.clone(), m.len(), m.modified().ok()));
+            files.push((p.clone(), m.len(), m.modified().ok()));
         }
+        let key: Key = (files, filter.clone());
         let hit = matches!(&self.cached, Some((k, _)) if *k == key);
         if !hit {
-            let a = Analysis::open_paths(&good, &bad, &AnalysisOptions::default())
-                .map_err(|e| e.to_string())?;
+            let opts = AnalysisOptions {
+                filter,
+                ..AnalysisOptions::default()
+            };
+            let a = Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())?;
             self.cached = Some((key, a));
         }
         Ok(&self.cached.as_ref().unwrap().1)

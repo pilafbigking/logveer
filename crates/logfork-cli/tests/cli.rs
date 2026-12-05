@@ -257,3 +257,120 @@ fn mcp_redacts_by_default() {
     let (_, text) = m.tool("diff_logs", a);
     assert!(text.contains("carol@example.com"));
 }
+
+/// Whole-device style logcat: app pid differs per run, a background process
+/// logs something different every run, the bad run has one app error.
+fn device_logs() -> PathBuf {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let words = ["alpha", "bravo", "charlie", "delta"];
+    for (run, name) in ["good0.log", "good1.log", "good2.log", "bad.log"]
+        .iter()
+        .enumerate()
+    {
+        let app = 2000 + 100 * run as u32;
+        let mut s = format!(
+            "12-05 10:00:00.000  1000  1000 I ActivityManager: Start proc {app}:com.example.app/u0a1 for activity\n"
+        );
+        for i in 0..20 {
+            s.push_str(&format!(
+                "12-05 10:00:01.{i:03}  {app}  {app} I AppNet: step {i} request sent\n"
+            ));
+            if run == 3 && i == 10 {
+                s.push_str(&format!(
+                    "12-05 10:00:01.{i:03}  {app}  {app} E AppNet: load failed: ERR_INTERNET_DISCONNECTED\n"
+                ));
+            }
+            s.push_str(&format!(
+                "12-05 10:00:02.{i:03}   777   777 I Background: {w} cache {w} rebuilt\n",
+                w = words[run]
+            ));
+        }
+        std::fs::write(dir.join(name), s).unwrap();
+    }
+    dir
+}
+
+fn diff_json(d: &Path, extra: &[&str]) -> Value {
+    let mut args = vec!["diff", "--json"];
+    let files = ["good0.log", "good1.log", "good2.log"].map(|f| p(d, f));
+    for f in &files {
+        args.extend(["--good", f.as_str()]);
+    }
+    let bad = p(d, "bad.log");
+    args.extend(["--bad", bad.as_str()]);
+    args.extend(extra);
+    let out = Command::new(BIN).args(&args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn diff_app_filter() {
+    let d = device_logs();
+    let all = diff_json(&d, &[]);
+    assert!(all["items_total"].as_u64().unwrap() > 1);
+    assert!(all.get("filter").is_none());
+
+    let v = diff_json(&d, &["--app", "com.example.app"]);
+    assert_eq!(v["items_total"], 1, "{v}");
+    assert!(
+        v["items"][0]["pattern"]
+            .as_str()
+            .unwrap()
+            .contains("ERR_INTERNET")
+    );
+    // Original line: start line, 10 steps of 2 lines, the step line, the error.
+    assert_eq!(v["items"][0]["first_bad_line"], 1 + 10 * 2 + 2);
+    assert_eq!(v["filter"][3]["file"], "bad");
+    assert_eq!(v["filter"][3]["pids"], json!([2300]));
+
+    let t = diff_json(&d, &["--tag", "AppNet,Other"]);
+    assert_eq!(t["items_total"], 1);
+
+    let out = Command::new(BIN)
+        .args([
+            "diff",
+            "--good",
+            &p(&d, "good0.log"),
+            "--bad",
+            &p(&d, "bad.log"),
+            "--app",
+            "com.nope",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Start proc"));
+}
+
+#[test]
+fn mcp_filter() {
+    let d = device_logs();
+    let mut m = Mcp::start();
+    m.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
+    let goods: Vec<String> = ["good0.log", "good1.log", "good2.log"]
+        .iter()
+        .map(|f| p(&d, f))
+        .collect();
+    let base = json!({"good_paths": goods, "bad_path": p(&d, "bad.log")});
+    let (err, all) = m.tool("diff_logs", base.clone());
+    assert!(!err, "{all}");
+    let all: Value = serde_json::from_str(&all).unwrap();
+    let mut args = base.clone();
+    args["filter"] = json!({"apps": ["com.example.app"]});
+    let (err, f) = m.tool("diff_logs", args.clone());
+    assert!(!err, "{f}");
+    let f: Value = serde_json::from_str(&f).unwrap();
+    assert!(
+        all["items_total"].as_u64().unwrap() > 1,
+        "cache must not reuse the unfiltered analysis"
+    );
+    assert_eq!(f["items_total"], 1);
+    args["filter"] = json!({"pids": ["x"]});
+    let (err, msg) = m.tool("diff_logs", args);
+    assert!(err && msg.contains("filter"), "{msg}");
+}

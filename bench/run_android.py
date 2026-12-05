@@ -103,7 +103,13 @@ def main():
         sub = os.path.join(tmp, "app")
         os.makedirs(sub)
         cut = lambda p: app_only(p, a.app, os.path.join(sub, os.path.basename(p)))
-        out["app_only"] = compare([cut(g) for g in goods], [cut(b) for b in bads], a.logjuicer, tmp)
+        # LogJuicer gets pre-filtered copies; LogFork uses its own --app filter
+        # on the original files, so its line numbers are scored against the
+        # original truth lines.
+        out["app_only"] = compare(
+            [cut(g) for g in goods], [cut(b) for b in bads], a.logjuicer, tmp,
+            lf=(goods, bads, ["--app", a.app]),
+        )
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         # Result files are committed: keep scores only, no log text.
@@ -114,20 +120,23 @@ def main():
         json.dump(out, open(a.out, "w"), indent=2)
 
 
-def compare(goods, bads, lj, tmp):
+def compare(goods, bads, lj, tmp, lf=None):
+    """lf: (goods, bads, extra args) for LogFork when it reads other files."""
+    lf_goods, lf_bads, extra = lf or (goods, bads, [])
     rows, fps = [], []
-    for b in bads:
+    for b, lb in zip(bads, lf_bads):
         t = truth_lines(b)
         row = {"bad": os.path.basename(b), "truth_lines": len(t), "first_fault": min(t)}
         row["lines"] = sum(1 for _ in open(b, "rb"))
-        row["logfork"] = score(run_logfork(goods, b), t)
+        row["logfork"] = score(run_logfork(lf_goods, lb, extra), truth_lines(lb))
         if lj:
             row["logjuicer"] = score(run_logjuicer(lj, goods, b, tmp), t)
         rows.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
     for i, b in enumerate(goods):  # leave-one-out good vs other goods
         rest = goods[:i] + goods[i + 1 :]
-        row = {"bad": os.path.basename(b), "logfork_items": run_logfork(rest, b)["flagged"]}
+        lrest = lf_goods[:i] + lf_goods[i + 1 :]
+        row = {"bad": os.path.basename(b), "logfork_items": run_logfork(lrest, lf_goods[i], extra)["flagged"]}
         if lj:
             row["logjuicer_lines"] = run_logjuicer(lj, rest, b, tmp)["flagged"]
         fps.append(row)

@@ -14,6 +14,7 @@ use crate::models::{
     SegmentMatch,
 };
 use crate::segment_matcher::{self, SegmentIndex};
+use crate::timestamp;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -24,6 +25,45 @@ use std::time::Instant;
 pub struct AnalysisOptions {
     pub drain: DrainConfig,
     pub index: IndexOptions,
+    /// Keep only some processes / tags before comparing. Empty: keep all.
+    pub filter: EntryFilter,
+}
+
+/// Which entries to keep, applied to every file before clustering. An entry
+/// is kept when it matches *any* criterion. Whole-device logs (e.g. a full
+/// `adb logcat`) are dominated by unrelated background activity that differs
+/// every run; comparing only the app under test removes that noise.
+///
+/// Line numbers in all results still refer to the original files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryFilter {
+    /// App / process names, e.g. `com.android.chrome`. Their pids are found
+    /// per file from Android `Start proc <pid>:<name>` lines, so each run's
+    /// own pids are used; sub-processes (`<name>:sandboxed_process0`) count.
+    #[serde(default)]
+    pub apps: Vec<String>,
+    /// Process ids, same in every file.
+    #[serde(default)]
+    pub pids: Vec<u32>,
+    /// Tags / modules (logcat tag, syslog program, `[module]`), exact match.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl EntryFilter {
+    pub fn is_empty(&self) -> bool {
+        self.apps.is_empty() && self.pids.is_empty() && self.tags.is_empty()
+    }
+}
+
+/// What the filter did to one file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterStat {
+    pub path: String,
+    pub kept_entries: usize,
+    pub total_entries: usize,
+    /// Pids kept in this file (from `apps` and `pids`), ascending.
+    pub pids: Vec<u32>,
 }
 
 /// A file as the user names it.
@@ -49,6 +89,7 @@ pub struct Analysis {
     segments: OnceLock<SegmentIndex>,
     anchor: Option<AlignmentAnchor>,
     index_ms: u64,
+    filter_stats: Vec<FilterStat>,
 }
 
 impl Analysis {
@@ -62,15 +103,24 @@ impl Analysis {
         let mut drain = Drain::new(opts.drain.clone());
         let n_good = good.len();
         let mut files = Vec::with_capacity(n_good + 1);
+        let mut filter_stats = Vec::new();
         for (i, input) in good.into_iter().chain(std::iter::once(bad)).enumerate() {
             let o = IndexOptions {
                 file_idx: i,
                 ..opts.index.clone()
             };
-            let f = match input {
-                Input::Path(p) => indexer::index_path(&p, &o, &mut drain),
-                Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, &o, &mut drain),
-            }?;
+            let f = if opts.filter.is_empty() {
+                match input {
+                    Input::Path(p) => indexer::index_path(&p, &o, &mut drain),
+                    Input::Bytes { name, bytes } => {
+                        indexer::index_bytes(&name, bytes, &o, &mut drain)
+                    }
+                }?
+            } else {
+                let (f, stat) = index_filtered(input, &opts.filter, &o, &mut drain)?;
+                filter_stats.push(stat);
+                f
+            };
             files.push(f);
         }
         Ok(Self {
@@ -80,6 +130,7 @@ impl Analysis {
             segments: OnceLock::new(),
             anchor: None,
             index_ms: t.elapsed().as_millis() as u64,
+            filter_stats,
         })
     }
 
@@ -112,6 +163,10 @@ impl Analysis {
     }
     pub fn index_ms(&self) -> u64 {
         self.index_ms
+    }
+    /// Per file (good files then bad) when a filter was set, else empty.
+    pub fn filter_stats(&self) -> &[FilterStat] {
+        &self.filter_stats
     }
 
     /// Absolute file index for a user-facing reference.
@@ -284,4 +339,95 @@ impl Analysis {
         let p = f.entry_raw_line_no.partition_point(|&l| l <= line_no);
         Ok(p.saturating_sub(1))
     }
+}
+
+/// Assigner for the first, unfiltered pass: templates are not needed there.
+struct NoTemplates;
+
+impl crate::TemplateAssigner for NoTemplates {
+    fn assign(&mut self, _file_idx: usize, _message: &str) -> u32 {
+        0
+    }
+}
+
+fn start_proc_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"Start proc (\d+):([^\s/:]+)").expect("valid regex"))
+}
+
+/// Index `input` keeping only the entries `filter` selects: a first pass
+/// splits the file into entries (any format, compressed or not), the kept
+/// entries are indexed again from memory through the shared `drain`, and
+/// their line numbers are mapped back to the original file.
+fn index_filtered(
+    input: Input,
+    filter: &EntryFilter,
+    o: &IndexOptions,
+    drain: &mut Drain,
+) -> Result<(IndexedLogFile, FilterStat)> {
+    let full = match input {
+        Input::Path(p) => indexer::index_path(&p, o, &mut NoTemplates),
+        Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, &mut NoTemplates),
+    }?;
+    let n = full.entry_offsets.len();
+    let texts = indexer::read_entry_texts(&full, 0, n)?;
+
+    let mut pids: Vec<u32> = filter.pids.clone();
+    if !filter.apps.is_empty() {
+        let mut found = Vec::new();
+        for t in &texts {
+            for c in start_proc_re().captures_iter(t) {
+                if filter.apps.iter().any(|a| a == &c[2])
+                    && let Ok(p) = c[1].parse::<u32>()
+                {
+                    found.push(p);
+                }
+            }
+        }
+        if found.is_empty() && filter.pids.is_empty() && filter.tags.is_empty() {
+            return Err(CoreError::InvalidArgument(format!(
+                "{}: no `Start proc <pid>:{}` line found, so the app's pids are unknown. \
+                 Record from before the app starts (force-stop it first), or pass pids / tags",
+                full.meta.path,
+                filter.apps.join(",")
+            )));
+        }
+        pids.extend(found);
+    }
+    pids.sort_unstable();
+    pids.dedup();
+
+    let mut bytes = Vec::new();
+    let mut line_map = Vec::new();
+    let mut kept = 0;
+    for (i, t) in texts.iter().enumerate() {
+        let first = t.split('\n').next().unwrap_or("");
+        let p = timestamp::parse_line_prefix(first.trim_start_matches('\u{feff}'));
+        let keep = p.pid.is_some_and(|x| pids.binary_search(&x).is_ok())
+            || p.module
+                .as_deref()
+                .is_some_and(|m| filter.tags.iter().any(|g| g == m));
+        if !keep {
+            continue;
+        }
+        kept += 1;
+        let start = full.entry_raw_line_no[i];
+        for (k, line) in t.split('\n').enumerate() {
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.push(b'\n');
+            line_map.push(start + k);
+        }
+    }
+    let name = full.meta.path.clone();
+    let mut f = indexer::index_bytes(&name, bytes, o, drain)?;
+    for l in &mut f.entry_raw_line_no {
+        *l = line_map.get(*l - 1).copied().unwrap_or(*l);
+    }
+    let stat = FilterStat {
+        path: name,
+        kept_entries: kept,
+        total_entries: n,
+        pids,
+    };
+    Ok((f, stat))
 }
