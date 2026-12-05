@@ -5,6 +5,7 @@
 //! own branch; public signatures declared here are the contract between them.
 //! Change a signature only together with every caller, and say so in the report.
 
+pub mod analysis;
 pub mod diff_engine;
 pub mod drain;
 pub mod error;
@@ -12,6 +13,7 @@ pub mod indexer;
 pub mod models;
 pub mod redactor;
 pub mod segment_matcher;
+pub mod synth;
 pub mod timestamp;
 
 #[cfg(any(test, feature = "testutil"))]
