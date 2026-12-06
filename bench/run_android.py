@@ -16,6 +16,10 @@ Test-app scenarios (bench/android/probe, recorded with lf_probe.ps1):
   store    bad runs ask for more space than the system can allocate (it refuses;
            nothing is written)
   anr      bad runs stall the main thread 15 s while a tap arrives
+  http     the app loads 5 feed pages from a local server (lf_server.py via adb
+           reverse); bad runs get HTTP 503 for every page
+  mem      bad runs fill the app's own Java heap until OutOfMemoryError (not
+           the system low-memory killer, which would kill other apps first)
 
 Phone logs contain other apps' personal data, so they stay outside the
 repository (--data, --bad-data). Only scores go into bench/results/.
@@ -100,8 +104,23 @@ SCENARIOS = {
         r"processing MotionEvent",
         r"took \d{4,}ms",
     ],
+    "http": [
+        r"E LfProbe",
+        r"status=5\d\d",
+        r"feed incomplete",
+    ],
+    "mem": [
+        r"OutOfMemory",
+        r"E AndroidRuntime",
+        r"dev\.logfork\.probe \(pid \d+\) has died",
+        r"Clamp target GC heap|Alloc concurrent|WaitForGcToComplete|Waiting for a blocking GC",
+        r"crash : dev\.logfork",
+        r"Force finishing activity dev\.logfork",
+        r"Channel is unrecoverably broken|Consumer closed input channel",
+        r"AppError : uid=\d+, pkg=dev\.logfork",
+    ],
 }
-APP = {"perm": "dev.logfork.probe", "store": "dev.logfork.probe", "anr": "dev.logfork.probe"}
+APP = {s: "dev.logfork.probe" for s in ("perm", "store", "anr", "http", "mem")}
 TRUTH_RE = None
 
 

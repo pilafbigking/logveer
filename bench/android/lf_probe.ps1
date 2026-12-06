@@ -3,6 +3,8 @@
 #   powershell -File lf_probe.ps1 -Set perm  -Name bad0 -Mode bad   # revoked (test app only)
 #   powershell -File lf_probe.ps1 -Set store -Name bad0 -Mode bad   # asks for more space than allocatable
 #   powershell -File lf_probe.ps1 -Set anr   -Name bad0 -Mode bad   # main thread stalls 15 s while a tap arrives
+#   powershell -File lf_probe.ps1 -Set http  -Name bad0 -Mode bad   # local server (lf_server.py) answers 503
+#   powershell -File lf_probe.ps1 -Set mem   -Name bad0 -Mode bad   # app fills its own Java heap until OutOfMemoryError
 # Install first: adb install -r probe\out\probe.apk ; remove afterwards: adb uninstall dev.logfork.probe
 param([string]$Name, [string]$Set, [string]$Mode = "good")
 $adb = "$env:LOCALAPPDATA\Android\sdk\platform-tools\adb.exe"
@@ -17,7 +19,15 @@ if ($Set -eq "perm") {
     if ($bad) { & $adb shell pm revoke $pkg android.permission.$p } else { & $adb shell pm grant $pkg android.permission.$p }
   }
 }
+$server = $null
+if ($Set -eq "http") {
+  $status = if ($bad) { 503 } else { 200 }
+  $server = Start-Process python -ArgumentList "`"$PSScriptRoot\lf_server.py`"", "--status", $status -PassThru -WindowStyle Hidden
+  & $adb reverse tcp:18080 tcp:18080 | Out-Null
+  Start-Sleep 1
+}
 $extra = @("--es", "mode", $Set)
+if ($Set -eq "mem") { $extra += @("--ez", "oom", "$bad".ToLower()) }
 if ($Set -eq "store") { $extra += @("--ez", "full", "$bad".ToLower()) }
 if ($Set -eq "anr") { $extra += @("--ez", "hang", "$bad".ToLower()) }
 Start-Sleep 1
@@ -36,4 +46,5 @@ if ($Set -eq "anr") {
 } else { Start-Sleep 12 }
 & $adb logcat -d -v threadtime | Out-File -Encoding utf8 "$out\$Name.log"
 & $adb shell am force-stop $pkg
+if ($server) { & $adb reverse --remove tcp:18080 | Out-Null; Stop-Process -Id $server.Id -Force }
 "$Set/$Name mode=$Mode taps=$tapped lines=$((Get-Content "$out\$Name.log").Count)"
