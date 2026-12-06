@@ -19,7 +19,7 @@
 //! prefixed entry.
 
 use crate::error::CoreError;
-use crate::models::{FileIndexMeta, IndexedLogFile, LogSource};
+use crate::models::{FileIndexMeta, IndexedLogFile, LogSource, Tags, Timestamps};
 use crate::timestamp::{
     ParsedPrefix, is_continuation_line, looks_like_exception_summary, parse_line_prefix,
 };
@@ -326,13 +326,11 @@ struct Builder<'a> {
     prefixed_mode: bool,
 
     entry_offsets: Vec<(u64, u32)>,
-    entry_raw_line_no: Vec<usize>,
-    entry_timestamps: Vec<Option<i64>>,
+    entry_raw_line_no: Vec<u32>,
+    entry_timestamps: Timestamps,
     entry_templates: Vec<u32>,
-    entry_modules: Vec<Option<Arc<str>>>,
-    /// Distinct tags seen so far: one allocation per tag, not per entry.
-    tags: std::collections::HashSet<Arc<str>>,
-    template_index: HashMap<u32, Vec<usize>>,
+    entry_modules: Tags,
+    template_index: HashMap<u32, Vec<u32>>,
     total_raw_lines: usize,
 
     // Entry being built.
@@ -342,7 +340,7 @@ struct Builder<'a> {
     line_no: usize,
     lines: usize,
     ts: Option<i64>,
-    module: Option<Arc<str>>,
+    module: Option<String>,
     pid: Option<u32>,
     tid: Option<u32>,
     has_prefix: bool,
@@ -360,10 +358,9 @@ impl<'a> Builder<'a> {
             prefixed_mode: false,
             entry_offsets: Vec::new(),
             entry_raw_line_no: Vec::new(),
-            entry_timestamps: Vec::new(),
+            entry_timestamps: Timestamps::default(),
             entry_templates: Vec::new(),
-            entry_modules: Vec::new(),
-            tags: Default::default(),
+            entry_modules: Tags::default(),
             template_index: HashMap::new(),
             total_raw_lines: 0,
             active: false,
@@ -416,10 +413,10 @@ impl<'a> Builder<'a> {
             self.line_no = self.total_raw_lines;
             self.lines = 1;
             self.ts = p.ts_ms;
-            self.module = p.module.as_deref().map(|m| self.intern(m));
+            self.has_prefix = p.has_prefix();
             self.pid = p.pid;
             self.tid = p.tid;
-            self.has_prefix = p.has_prefix();
+            self.module = p.module;
             self.in_traceback = traceback_start(body);
             self.msg.clear();
             self.msg.push_str(body);
@@ -449,23 +446,18 @@ impl<'a> Builder<'a> {
             CoreError::Unsupported(format!("entry at byte {} is longer than 4 GiB", self.start))
         })?;
         let t = self.assigner.assign(self.opts.file_idx, &self.msg);
-        let idx = self.entry_offsets.len();
-        self.entry_offsets.push((self.start, len));
-        self.entry_raw_line_no.push(self.line_no);
-        self.entry_timestamps.push(self.ts);
-        self.entry_templates.push(t);
-        self.entry_modules.push(self.module.take());
-        self.template_index.entry(t).or_default().push(idx);
+        self.record((self.start, len), t);
         Ok(())
     }
 
-    fn intern(&mut self, tag: &str) -> Arc<str> {
-        if let Some(t) = self.tags.get(tag) {
-            return t.clone();
-        }
-        let t: Arc<str> = Arc::from(tag);
-        self.tags.insert(t.clone());
-        t
+    fn record(&mut self, offset: (u64, u32), t: u32) {
+        let idx = entry_u32(self.entry_offsets.len());
+        self.entry_offsets.push(offset);
+        self.entry_raw_line_no.push(entry_u32(self.line_no));
+        self.entry_timestamps.push(self.ts);
+        self.entry_templates.push(t);
+        self.entry_modules.push(self.module.take().as_deref());
+        self.template_index.entry(t).or_default().push(idx);
     }
 
     fn finish(mut self, path: String, size_bytes: u64, source: LogSource) -> IndexedLogFile {
@@ -473,17 +465,20 @@ impl<'a> Builder<'a> {
         // surfaced for every earlier entry; the last one is checked here too.
         if self.flush().is_err() {
             // Keep the index consistent: record the entry clipped to u32::MAX.
-            self.entry_offsets.push((self.start, u32::MAX));
-            self.entry_raw_line_no.push(self.line_no);
-            self.entry_timestamps.push(self.ts);
             let t = self.assigner.assign(self.opts.file_idx, &self.msg);
-            self.entry_templates.push(t);
-            self.entry_modules.push(self.module.take());
-            let idx = self.entry_offsets.len() - 1;
-            self.template_index.entry(t).or_default().push(idx);
+            self.record((self.start, u32::MAX), t);
         }
-        let first = self.entry_timestamps.iter().flatten().next().copied();
-        let last = self.entry_timestamps.iter().rev().flatten().next().copied();
+        let first = self.entry_timestamps.iter().flatten().next();
+        let last = self.entry_timestamps.iter().rev().flatten().next();
+        // Vec growth leaves up to half of each array unused.
+        self.entry_offsets.shrink_to_fit();
+        self.entry_raw_line_no.shrink_to_fit();
+        self.entry_timestamps.shrink_to_fit();
+        self.entry_templates.shrink_to_fit();
+        self.entry_modules.shrink_to_fit();
+        for v in self.template_index.values_mut() {
+            v.shrink_to_fit();
+        }
         IndexedLogFile {
             meta: FileIndexMeta {
                 path,
@@ -502,6 +497,11 @@ impl<'a> Builder<'a> {
             template_index: self.template_index,
         }
     }
+}
+
+/// Entry indices and line numbers are stored as `u32` to halve the index.
+fn entry_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Raw bytes of entries `first..last` (one contiguous read).
@@ -649,7 +649,7 @@ mod tests {
         assert_eq!(f.meta.total_entries, 3);
         assert_eq!(f.meta.total_raw_lines, 7);
         assert_eq!(f.entry_raw_line_no, vec![1, 2, 7]);
-        assert_eq!(f.entry_modules[1].as_deref(), Some("main"));
+        assert_eq!(f.entry_modules.get(1), Some("main"));
         let m = messages(&f);
         assert!(m[1].starts_with("crash\njava.lang.IllegalStateException: boom\n\tat a.B.c"));
         assert!(m[1].ends_with("\t... 3 more"));
@@ -679,14 +679,14 @@ mod tests {
         assert_eq!(f.meta.total_entries, 3);
         let m = messages(&f);
         assert_eq!(m[0], "java.lang.NullPointerException\n\tat a.B.c(B.java:1)");
-        assert_eq!(f.entry_modules[0].as_deref(), Some("AndroidRuntime"));
+        assert_eq!(f.entry_modules.get(0), Some("AndroidRuntime"));
     }
 
     #[test]
     fn unprefixed_file_keeps_lines_separate() {
         let f = idx("alpha\nbeta\n  indented\ngamma");
         assert_eq!(messages(&f), vec!["alpha", "beta\n  indented", "gamma"]);
-        assert!(f.entry_timestamps.iter().all(Option::is_none));
+        assert!(f.entry_timestamps.iter().all(|t| t.is_none()));
     }
 
     #[test]

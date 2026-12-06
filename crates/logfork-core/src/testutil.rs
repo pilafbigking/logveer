@@ -18,25 +18,25 @@ pub fn mock_file(
     let mut bytes = Vec::new();
     let mut entry_offsets = Vec::with_capacity(entries.len());
     let mut entry_raw_line_no = Vec::with_capacity(entries.len());
-    let mut entry_timestamps = Vec::with_capacity(entries.len());
+    let mut entry_timestamps = crate::models::Timestamps::default();
     let mut entry_templates = Vec::with_capacity(entries.len());
-    let mut entry_modules = Vec::with_capacity(entries.len());
-    let mut template_index: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut entry_modules = crate::models::Tags::default();
+    let mut template_index: HashMap<u32, Vec<u32>> = HashMap::new();
 
-    for (i, (ts, module, msg)) in entries.iter().enumerate() {
+    for (i, (ts, module, msg)) in (0u32..).zip(entries) {
         let start = bytes.len() as u64;
         bytes.extend_from_slice(msg.as_bytes());
         entry_offsets.push((start, msg.len() as u32));
         bytes.push(b'\n');
         entry_raw_line_no.push(i + 1);
         entry_timestamps.push(*ts);
-        entry_modules.push(module.map(std::sync::Arc::<str>::from));
+        entry_modules.push(*module);
         let t = assigner.assign(file_idx, msg);
         entry_templates.push(t);
         template_index.entry(t).or_default().push(i);
     }
 
-    let ts: Vec<i64> = entry_timestamps.iter().flatten().copied().collect();
+    let ts: Vec<i64> = entry_timestamps.iter().flatten().collect();
     IndexedLogFile {
         meta: FileIndexMeta {
             path: name.to_owned(),

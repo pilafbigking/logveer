@@ -142,9 +142,8 @@ fn clamp((s, e): EntryRange, f: &IndexedLogFile) -> EntryRange {
 }
 
 fn duration(f: &IndexedLogFile, (s, e): EntryRange) -> Option<i64> {
-    let ts = &f.entry_timestamps[s..e];
-    let first = ts.iter().flatten().next()?;
-    let last = ts.iter().rev().flatten().next()?;
+    let first = f.entry_timestamps.range(s..e).flatten().next()?;
+    let last = f.entry_timestamps.range(s..e).rev().flatten().next()?;
     Some(last - first)
 }
 
@@ -198,10 +197,10 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
         if c.samples.len() < max_samples {
             c.samples.push(i);
         }
-        let Some(ts) = file.entry_timestamps[i] else {
+        let Some(ts) = file.entry_timestamps.get(i) else {
             continue;
         };
-        let module = file.entry_modules.get(i).and_then(|m| m.as_deref());
+        let module = file.entry_modules.get(i);
         if let Some(&(pt, pe, pts)) = prev.get(&module) {
             let d = ts - pts;
             if d >= 0 {
@@ -404,8 +403,8 @@ fn analyze(
 /// Entry index of the `k`-th (0-based) occurrence of `t` inside `range`.
 fn nth_in_range(f: &IndexedLogFile, t: u32, (s, e): EntryRange, k: usize) -> Option<usize> {
     let pos = f.template_index.get(&t)?;
-    let lo = pos.partition_point(|&p| p < s);
-    pos.get(lo + k).copied().filter(|&p| p < e)
+    let lo = pos.partition_point(|&p| (p as usize) < s);
+    pos.get(lo + k).map(|&p| p as usize).filter(|&p| p < e)
 }
 
 /// Baseline value count up to which a slot counts as a small sample.

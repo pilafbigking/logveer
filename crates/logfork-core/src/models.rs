@@ -29,6 +29,8 @@ pub enum LogSource {
     Memory(Arc<Vec<u8>>),
 }
 
+/// Per-entry arrays are kept compact (about 40 bytes per entry) because a
+/// 1 GB log has 10+ million entries.
 #[derive(Debug, Clone)]
 pub struct IndexedLogFile {
     pub meta: FileIndexMeta,
@@ -36,13 +38,125 @@ pub struct IndexedLogFile {
     /// (byte offset, byte length) of each entry, continuation lines included.
     pub entry_offsets: Vec<(u64, u32)>,
     /// 1-based raw line number of the first line of each entry.
-    pub entry_raw_line_no: Vec<usize>,
-    pub entry_timestamps: Vec<Option<i64>>,
+    pub entry_raw_line_no: Vec<u32>,
+    pub entry_timestamps: Timestamps,
     pub entry_templates: Vec<u32>,
-    /// Tag / module per entry; equal tags share one allocation.
-    pub entry_modules: Vec<Option<Arc<str>>>,
+    /// Tag / module per entry.
+    pub entry_modules: Tags,
     /// template id -> entry indices in ascending order.
-    pub template_index: HashMap<u32, Vec<usize>>,
+    pub template_index: HashMap<u32, Vec<u32>>,
+}
+
+impl IndexedLogFile {
+    /// Raw line number (1-based) of the first line of `entry`.
+    pub fn line_no(&self, entry: usize) -> usize {
+        self.entry_raw_line_no[entry] as usize
+    }
+}
+
+/// Optional millisecond timestamp per entry, 8 bytes each (`i64::MIN` marks
+/// "no timestamp" instead of a 16-byte `Option<i64>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Timestamps(Vec<i64>);
+
+impl Timestamps {
+    const NONE: i64 = i64::MIN;
+
+    pub fn push(&mut self, ts: Option<i64>) {
+        self.0.push(ts.unwrap_or(Self::NONE));
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// `None` when `entry` is out of range or has no timestamp.
+    pub fn get(&self, entry: usize) -> Option<i64> {
+        self.0.get(entry).copied().filter(|&t| t != Self::NONE)
+    }
+    /// Entries `range`, each `Some(ms)` or `None`.
+    pub fn range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = Option<i64>> + '_ {
+        self.0[range]
+            .iter()
+            .map(|&t| (t != Self::NONE).then_some(t))
+    }
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = Option<i64>> + '_ {
+        self.range(0..self.0.len())
+    }
+    pub fn shrink_to_fit(&mut self) {
+        self.0.shrink_to_fit();
+    }
+}
+
+impl FromIterator<Option<i64>> for Timestamps {
+    fn from_iter<I: IntoIterator<Item = Option<i64>>>(it: I) -> Self {
+        let mut t = Self::default();
+        for x in it {
+            t.push(x);
+        }
+        t
+    }
+}
+
+/// Optional tag / module per entry as a 4-byte id into a table of distinct
+/// tags (id 0 = no tag).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tags {
+    ids: Vec<u32>,
+    names: Vec<Arc<str>>,
+    lookup: HashMap<Arc<str>, u32>,
+}
+
+impl Tags {
+    pub fn push(&mut self, tag: Option<&str>) {
+        let id = match tag {
+            None => 0,
+            Some(t) => match self.lookup.get(t) {
+                Some(&id) => id,
+                None => {
+                    let name: Arc<str> = Arc::from(t);
+                    self.names.push(name.clone());
+                    let id = self.names.len() as u32;
+                    self.lookup.insert(name, id);
+                    id
+                }
+            },
+        };
+        self.ids.push(id);
+    }
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+    /// `None` when `entry` is out of range or has no tag.
+    pub fn get(&self, entry: usize) -> Option<&str> {
+        match *self.ids.get(entry)? {
+            0 => None,
+            id => Some(&self.names[id as usize - 1]),
+        }
+    }
+    pub fn iter(&self) -> impl Iterator<Item = Option<&str>> + '_ {
+        (0..self.ids.len()).map(|i| self.get(i))
+    }
+    pub fn shrink_to_fit(&mut self) {
+        self.ids.shrink_to_fit();
+    }
+}
+
+impl<'a> FromIterator<Option<&'a str>> for Tags {
+    fn from_iter<I: IntoIterator<Item = Option<&'a str>>>(it: I) -> Self {
+        let mut t = Self::default();
+        for x in it {
+            t.push(x);
+        }
+        t
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -366,12 +366,12 @@ impl Analysis {
         let mut out = Vec::new();
         let mut i = start_entry;
         while i < f.entry_templates.len() && out.len() < limit {
-            let module = f.entry_modules[i].as_deref();
+            let module = f.entry_modules.get(i);
             if module_filter.is_none_or(|m| module == Some(m)) {
                 let text = indexer::read_entry_text(f, i)?;
                 out.push(RawLineItem {
                     entry_idx: i,
-                    line_no: f.entry_raw_line_no[i],
+                    line_no: f.line_no(i),
                     rel_time_ms: segment_matcher::rel_time_ms(f, i, anchor, is_bad),
                     template_id: Some(f.entry_templates[i]),
                     module: module.map(str::to_owned),
@@ -387,7 +387,9 @@ impl Analysis {
     /// Entry index containing a 1-based raw line number.
     pub fn entry_at_line(&self, file: FileRef, line_no: usize) -> Result<usize> {
         let f = self.file(file)?;
-        let p = f.entry_raw_line_no.partition_point(|&l| l <= line_no);
+        let p = f
+            .entry_raw_line_no
+            .partition_point(|&l| l as usize <= line_no);
         Ok(p.saturating_sub(1))
     }
 }
@@ -431,7 +433,7 @@ pub fn guess_app(files: &[&IndexedLogFile]) -> Result<Option<String>> {
     for f in files {
         let mut m: HashMap<String, (u32, u32)> = HashMap::new();
         for (i, module) in f.entry_modules.iter().enumerate() {
-            if !module.as_deref().is_some_and(|t| t.starts_with("Activity")) {
+            if !module.is_some_and(|t| t.starts_with("Activity")) {
                 continue;
             }
             let t = indexer::read_entry_text(f, i)?;
@@ -558,7 +560,7 @@ fn index_filtered(
         }
         kept += 1;
         let start = full.entry_raw_line_no[i];
-        for (k, line) in t.split('\n').enumerate() {
+        for (k, line) in (0u32..).zip(t.split('\n')) {
             bytes.extend_from_slice(line.as_bytes());
             bytes.push(b'\n');
             line_map.push(start + k);
@@ -567,7 +569,7 @@ fn index_filtered(
     let name = full.meta.path.clone();
     let mut f = indexer::index_bytes(&name, bytes, o, drain)?;
     for l in &mut f.entry_raw_line_no {
-        *l = line_map.get(*l - 1).copied().unwrap_or(*l);
+        *l = line_map.get(*l as usize - 1).copied().unwrap_or(*l);
     }
     let stat = FilterStat {
         path: name,

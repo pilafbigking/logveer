@@ -54,11 +54,11 @@ fn check_sample(f: &IndexedLogFile) {
     assert_eq!(f.meta.total_entries, 4);
     assert_eq!(f.entry_raw_line_no, vec![1, 2, 3, 6]);
     assert_eq!(f.entry_offsets.len(), 4);
-    assert_eq!(f.entry_modules[2].as_deref(), Some("AndroidRuntime"));
-    assert_eq!(f.meta.start_timestamp_ms, f.entry_timestamps[0]);
-    assert_eq!(f.meta.end_timestamp_ms, f.entry_timestamps[3]);
+    assert_eq!(f.entry_modules.get(2), Some("AndroidRuntime"));
+    assert_eq!(f.meta.start_timestamp_ms, f.entry_timestamps.get(0));
+    assert_eq!(f.meta.end_timestamp_ms, f.entry_timestamps.get(3));
     assert_eq!(
-        f.entry_timestamps[3].unwrap() - f.entry_timestamps[0].unwrap(),
+        f.entry_timestamps.get(3).unwrap() - f.entry_timestamps.get(0).unwrap(),
         300
     );
     // "connect 1" and "connect 3" share a template under ExactAssigner.
@@ -159,13 +159,13 @@ fn ansi_codes_are_stripped() {
     assert_eq!(f.meta.total_entries, 2);
     assert_eq!(f.entry_templates[0], f.entry_templates[1]);
     assert_eq!(a.pattern_of(f.entry_templates[0]), Some("up #"));
-    assert_eq!(f.entry_modules[0].as_deref(), Some("net"));
+    assert_eq!(f.entry_modules.get(0), Some("net"));
     assert_eq!(
         read_entry_text(&f, 0).unwrap(),
         "2024-12-05 10:00:00.000 INFO [net] up 1"
     );
     assert_eq!(
-        f.entry_timestamps[1].unwrap() - f.entry_timestamps[0].unwrap(),
+        f.entry_timestamps.get(1).unwrap() - f.entry_timestamps.get(0).unwrap(),
         1000
     );
 }

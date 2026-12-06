@@ -45,7 +45,7 @@ fn run(good_bytes: usize, bad_bytes: usize) -> Run {
 
 fn check(r: &Run) {
     let bad = r.a.bad();
-    let line_of = |e: usize| bad.entry_raw_line_no[e];
+    let line_of = |e: usize| bad.line_no(e);
 
     // 1. First divergence is the injected error.
     let div = r.s.first_divergence_bad_entry.expect("divergence");

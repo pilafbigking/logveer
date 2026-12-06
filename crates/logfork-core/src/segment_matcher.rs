@@ -127,7 +127,7 @@ impl SegmentIndex {
                 let Some(positions) = f.template_index.get(&tid) else {
                     continue;
                 };
-                for &p in positions {
+                for p in positions.iter().map(|&p| p as usize) {
                     if fi == source_file_idx && p >= start && p < end {
                         continue;
                     }
@@ -219,14 +219,17 @@ impl SegmentIndex {
                 let f = files[c.file];
                 let (side_anchor, is_bad) = side_of(files.len(), c.file, anchor);
                 let rel = (c.start..c.end)
-                    .find(|&i| matches!(f.entry_timestamps.get(i), Some(Some(_))))
+                    .find(|&i| f.entry_timestamps.get(i).is_some())
                     .and_then(|i| rel_time_ms(f, i, side_anchor, is_bad));
                 SegmentMatch {
                     target_file_idx: c.file,
                     target_start_entry: c.start,
                     target_end_entry: c.end,
-                    target_start_line: f.entry_raw_line_no.get(c.start).copied().unwrap_or(0),
-                    target_end_line: f.entry_raw_line_no.get(c.end - 1).copied().unwrap_or(0),
+                    target_start_line: f.entry_raw_line_no.get(c.start).map_or(0, |&l| l as usize),
+                    target_end_line: f
+                        .entry_raw_line_no
+                        .get(c.end - 1)
+                        .map_or(0, |&l| l as usize),
                     similarity_score: c.score as f32,
                     matched_template_count: c.shared,
                     preview_first_line: String::new(),
@@ -286,8 +289,8 @@ impl SegmentIndex {
                         let pos = f.template_index.get(&t)?;
                         let mut n = pos.len();
                         if fi == source_file_idx {
-                            let a = pos.partition_point(|&p| p < start);
-                            let b = pos.partition_point(|&p| p < end);
+                            let a = pos.partition_point(|&p| (p as usize) < start);
+                            let b = pos.partition_point(|&p| (p as usize) < end);
                             n -= b - a;
                         }
                         Some(n)
@@ -516,7 +519,7 @@ fn side_of(
 fn first_timestamp(file: &IndexedLogFile) -> Option<i64> {
     file.meta
         .start_timestamp_ms
-        .or_else(|| file.entry_timestamps.iter().flatten().next().copied())
+        .or_else(|| file.entry_timestamps.iter().flatten().next())
 }
 
 /// Timestamp of `entry`, or of the nearest earlier timestamped entry, or of
@@ -526,13 +529,11 @@ fn nearest_timestamp(file: &IndexedLogFile, entry: usize) -> Option<i64> {
     if entry >= ts.len() {
         return None;
     }
-    ts[..=entry]
-        .iter()
+    ts.range(0..entry + 1)
         .rev()
         .flatten()
         .next()
-        .or_else(|| ts[entry + 1..].iter().flatten().next())
-        .copied()
+        .or_else(|| ts.range(entry + 1..ts.len()).flatten().next())
 }
 
 /// Build an anchor from user-picked entries (fills the anchor timestamps).
@@ -566,7 +567,7 @@ pub fn rel_time_ms(
     anchor: Option<&AlignmentAnchor>,
     is_bad: bool,
 ) -> Option<i64> {
-    let ts = (*file.entry_timestamps.get(entry)?)?;
+    let ts = file.entry_timestamps.get(entry)?;
     let base = anchor
         .and_then(|a| {
             if is_bad {

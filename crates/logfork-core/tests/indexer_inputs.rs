@@ -160,11 +160,8 @@ fn perf_index_200mb_logcat() {
     let t = Instant::now();
     let f = index_path(&p, &IndexOptions::default(), &mut a).unwrap();
     let el = t.elapsed();
-    let index_bytes_est = f.entry_offsets.len() * 12
-        + f.entry_raw_line_no.len() * 8
-        + f.entry_timestamps.len() * 16
-        + f.entry_templates.len() * 4
-        + f.entry_modules.len() * 16;
+    // offsets 16 + line 4 + timestamp 8 + template 4 + tag id 4 + index 4
+    let index_bytes_est = f.entry_offsets.len() * 40;
     println!(
         "size={:.1} MB entries={} index={:.2?} ({:.0} MB/s) index_vectors~{:.0} MB",
         size as f64 / 1048576.0,
