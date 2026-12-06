@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Logveer — large-log diff for AI coding agents (open source)</title>
+  <meta name="description" content="Open-source CLI and MCP server that compares a failing log with good runs and hands AI coding agents a few line-numbered clues, making triage of large logs cheaper and faster." />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-alt: #f8fafc;
+      --bg-hero: #0b1220;
+      --bg-card: #ffffff;
+      --fg: #0f172a;
+      --fg-muted: #475569;
+      --fg-subtle: #64748b;
+      --border: #e2e8f0;
+      --accent: #10b981;
+      --accent-dark: #059669;
+      --accent-soft: #ecfdf5;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      color: var(--fg);
+      background: var(--bg);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    .mono { font-family: var(--mono); }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(11, 18, 32, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      color: #f8fafc;
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      height: 60px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, #10b981, #0ea5e9);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #0b1220;
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 13px;
+    }
+    nav { display: flex; align-items: center; gap: 20px; font-size: 14px; color: #cbd5e1; }
+    nav a:hover { color: #ffffff; }
+    .lang-switch {
+      display: inline-flex;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .lang-btn {
+      background: transparent;
+      border: 0;
+      color: #cbd5e1;
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .lang-btn.active { background: #1e293b; color: #10b981; font-weight: 600; }
+
+    /* Hero */
+    .hero {
+      background: radial-gradient(circle at 80% 20%, rgba(16, 185, 129, 0.14), transparent 45%), var(--bg-hero);
+      color: #f8fafc;
+      padding: 72px 0 64px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .hero-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 36px; align-items: center; }
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-family: var(--mono);
+      color: #34d399;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+    .hero h1 {
+      margin: 0 0 16px;
+      font-size: clamp(30px, 4.2vw, 44px);
+      line-height: 1.16;
+      letter-spacing: -0.025em;
+    }
+    .hero p.lead {
+      margin: 0 0 26px;
+      color: #cbd5e1;
+      font-size: 17px;
+      max-width: 580px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 8px;
+      padding: 11px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      font-family: inherit;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn-primary { background: var(--accent); color: #052e16; }
+    .btn-primary:hover { background: #34d399; }
+    .btn-outline { background: transparent; color: #f8fafc; border-color: rgba(148, 163, 184, 0.35); }
+    .btn-outline:hover { border-color: #94a3b8; background: rgba(255,255,255,0.05); }
+    .btn-dark { background: #0f172a; color: #ffffff; }
+    .btn-dark:hover { background: #1e293b; }
+    .platform-tags { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #94a3b8; }
+    .platform-tags span {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      padding: 3px 9px;
+      border-radius: 5px;
+    }
+    .hero-terminal {
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #e2e8f0;
+      overflow-x: auto;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }
+    .t-dim { color: #64748b; }
+    .t-ok { color: #34d399; }
+    .t-bad { color: #fb7185; }
+    .t-warn { color: #fbbf24; }
+    .t-info { color: #38bdf8; }
+
+    /* Sections */
+    section { padding: 64px 0; border-bottom: 1px solid var(--border); }
+    section.alt { background: var(--bg-alt); }
+    .sec-head { max-width: 720px; margin-bottom: 34px; }
+    .sec-head h2 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; }
+    .sec-head p { margin: 0; color: var(--fg-muted); font-size: 15px; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 24px; }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 17px; }
+    .card p { margin: 0; color: var(--fg-muted); font-size: 14px; }
+    .badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      color: #334155;
+      margin-bottom: 10px;
+    }
+    .card .note {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 13px;
+      color: var(--fg-subtle);
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+    th, td { padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: #f8fafc; font-weight: 600; color: #334155; font-size: 13px; }
+    tr:last-child td { border-bottom: 0; }
+    .num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+    .win { color: #059669; font-weight: 700; }
+    .caveat { margin-top: 10px; font-size: 13px; color: var(--fg-subtle); }
+    .wf-cmd { margin-top: 10px; white-space: pre; }
+    .grid-2 > *, .grid-3 > * { min-width: 0; }
+    @media (max-width: 560px) {
+      .nav-inner { height: auto; padding-top: 10px; padding-bottom: 10px; flex-wrap: wrap; }
+      nav { flex-wrap: wrap; row-gap: 8px; }
+    }
+
+    /* Code block */
+    pre.code-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px 16px;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 13px;
+      overflow-x: auto;
+      margin: 12px 0 0;
+    }
+
+    /* FAQ & Legal */
+    details {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin-bottom: 10px;
+    }
+    summary { font-weight: 600; cursor: pointer; font-size: 15px; }
+    details p, details ul { margin: 10px 0 0; color: var(--fg-muted); font-size: 14px; }
+
+    footer {
+      padding: 36px 0;
+      background: #0b1220;
+      color: #94a3b8;
+      font-size: 13px;
+    }
+    .foot-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: center; }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .foot-links a:hover { color: #ffffff; }
+
+    @media (max-width: 860px) {
+      .hero-grid, .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      nav a.hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-mark">Lv</span>
+        <span>Logveer</span>
+      </a>
+      <nav>
+        <a href="#how" class="hide-sm" data-i18n="navHow">How it works</a>
+        <a href="#results" class="hide-sm" data-i18n="navResults">Results</a>
+        <a href="#install" data-i18n="navInstall">Install</a>
+        <a href="#faq" class="hide-sm" data-i18n="navFaq">FAQ</a>
+        <a href="https://github.com/pilafbigking/logveer" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="zh">中文</button>
+          <button type="button" class="lang-btn" data-lang="ja">日本語</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow" data-i18n="heroEyebrow">Open source · Apache-2.0 · CLI &amp; MCP · runs locally</span>
+          <h1 data-i18n="heroTitle">Cheaper, faster triage of large logs for your AI coding agent.</h1>
+          <p class="lead" data-i18n="heroLead">Logveer compares the log of a failing run with logs of runs that worked and turns the difference into a few line-numbered clues. Claude Code, Cursor or any MCP client calls it instead of grepping through hundreds of megabytes.</p>
+          <div class="cta-row">
+            <a href="#install" class="btn btn-primary" data-i18n="heroInstall">Install in one line</a>
+            <a href="https://github.com/pilafbigking/logveer" target="_blank" rel="noopener noreferrer" class="btn btn-outline" data-i18n="heroGithub">Source on GitHub</a>
+          </div>
+          <div class="platform-tags">
+            <span>macOS · Linux · Windows</span>
+            <span>.log · .gz · .zip · .tar · bugreport</span>
+            <span data-i18n="tagFree">No size or feature limits</span>
+            <span data-i18n="tagRedact">Redacted by default</span>
+          </div>
+        </div>
+        <div class="hero-terminal" aria-label="Logveer example (illustration)">
+          <div class="t-dim" data-i18n="illus"># illustration</div>
+          <div><span class="t-dim">$</span> claude mcp add logveer -- logveer mcp</div>
+          <div>&nbsp;</div>
+          <div><span class="t-dim">&gt;</span> nightly failed in bad.log, ok.log was green — what changed?</div>
+          <div><span class="t-info">● logveer.diff_logs</span> <span class="t-dim">bad.log vs ok.log (1.2 GB)</span></div>
+          <div><span class="t-bad">  ONLY_IN_BAD ×42</span>  tls handshake failed: peer=&lt;IP_1&gt; err=reset</div>
+          <div><span class="t-warn">  TIMING</span>          connect → auth_ok 0.12 s → 2.41 s</div>
+          <div><span class="t-info">● logveer.get_lines</span> <span class="t-dim">bad L1203300–1203340</span></div>
+          <div><span class="t-ok">  The handshake starts failing after the proxy config reload at L1203311 …</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how">
+      <div class="container">
+        <div class="sec-head">
+          <h2 data-i18n="howTitle">How it fits into your agent's loop</h2>
+          <p data-i18n="howSub">The agent asks Logveer where the bad run diverges, then reads only those lines. Everything runs on your machine.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <span class="badge">diff_logs</span>
+            <h3 data-i18n="h1Title">Diff against good runs</h3>
+            <p data-i18n="h1Desc">Lines are clustered into templates, so timestamps, ids and thread order do not count as differences. What is new, missing, much more or less frequent, slower or numerically drifting in the bad run is ranked, with line numbers.</p>
+          </div>
+          <div class="card">
+            <span class="badge">get_clues · get_lines</span>
+            <h3 data-i18n="h2Title">Small, line-numbered answers</h3>
+            <p data-i18n="h2Desc">A few regions with context and the matching part of a good log, within a byte budget; raw lines by number on demand. Crashes, ANRs, kills and restarts are listed first.</p>
+          </div>
+          <div class="card">
+            <span class="badge">redaction</span>
+            <h3 data-i18n="h3Title">Local and redacted</h3>
+            <p data-i18n="h3Desc">IP addresses, emails, tokens and keys, device ids and user names in paths are replaced before anything reaches the model. Nothing is uploaded by Logveer itself.</p>
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-top: 20px;">
+          <div class="card">
+            <h3 data-i18n="w1Title">CI: failed run vs last green run</h3>
+            <p data-i18n="w1Desc">Checkout, cache, dependency install and shell echo are ranked down, so the step that broke comes first.</p>
+            <pre class="code-box wf-cmd">logveer clues --good ci/809.log \
+  --bad ci/812.log</pre>
+          </div>
+          <div class="card">
+            <h3 data-i18n="w2Title">Android: whole-device logcat or bugreport</h3>
+            <p data-i18n="w2Desc">Keep only the app under test (and the system's reports about it); line numbers stay those of the original files.</p>
+            <pre class="code-box wf-cmd">logveer diff --good ok.log \
+  --bad bad.log --app auto</pre>
+          </div>
+          <div class="card">
+            <h3 data-i18n="w3Title">Servers: a bad day vs a good day, gigabytes</h3>
+            <p data-i18n="w3Desc">Lines of a 1.1 GB file are readable in about 0.3 s; the full diff runs in the background.</p>
+            <pre class="code-box wf-cmd">logveer diff --good mon.log.gz \
+  --bad tue.log.gz --progress</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="results" class="alt">
+      <div class="container">
+        <div class="sec-head">
+          <h2 data-i18n="resTitle">What it does — and what it does not</h2>
+          <p data-i18n="resSub">Same model (Claude Sonnet), same task, with and without Logveer. The answer counts as found if it points within 5 lines of the fault.</p>
+        </div>
+        <div class="grid-2">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="colLarge">10 pairs of 300 MB – 2 GB logs</th>
+                  <th class="num" data-i18n="colAgent">Agent</th>
+                  <th class="num" data-i18n="colAgentLv">Agent + Logveer</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td data-i18n="rowFound">Fault found</td><td class="num">8/10</td><td class="num">8/10</td></tr>
+                <tr><td data-i18n="rowCost">Total cost</td><td class="num">$3.46</td><td class="num win">$2.12 (−39%)</td></tr>
+                <tr><td data-i18n="rowTime">Median time</td><td class="num">557 s</td><td class="num win">275 s</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="colSmall">63 smaller real cases</th>
+                  <th class="num" data-i18n="colAgent">Agent</th>
+                  <th class="num" data-i18n="colAgentLv">Agent + Logveer</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td data-i18n="rowFound">Fault found</td><td class="num">50/63</td><td class="num">55/63</td></tr>
+                <tr><td data-i18n="rowCostRun">Cost per run</td><td class="num">$0.111</td><td class="num">$0.093</td></tr>
+                <tr><td data-i18n="rowTime">Median time</td><td class="num">14.3 s</td><td class="num">12.3 s</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <p class="caveat" data-i18n="resNote">The difference in faults found is not statistically significant (p ≈ 0.18): Logveer makes large-log triage cheaper and faster, it does not find what the model could not. One model, one run per case; the large logs are semi-synthetic (real phone logcat lines, reshuffled and repeated to reach the size). Pasting Logveer's clue pack alone into a chat did much worse (33/63, 2/10): let the agent call the tool.</p>
+
+        <h3 style="margin: 28px 0 10px; font-size: 17px;" data-i18n="ciTitle">Ranking on public CI failures (CiDiff dataset, 100 hand-labelled GitHub Actions pairs, CC-BY-4.0)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colTool">Tool</th>
+                <th class="num" data-i18n="colTop1">Fault line ranked #1</th>
+                <th class="num" data-i18n="colTop5">In top 5</th>
+                <th class="num" data-i18n="colTop10">In top 10</th>
+                <th class="num">F1</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Logveer</strong></td><td class="num win">91%</td><td class="num win">97%</td><td class="num win">97%</td><td class="num">0.54</td></tr>
+              <tr><td data-i18n="rowKeyword">Keyword search (error / failed …)</td><td class="num">38%</td><td class="num">76%</td><td class="num">91%</td><td class="num">0.45</td></tr>
+              <tr><td>LogJuicer 0.17</td><td class="num">29%</td><td class="num">50%</td><td class="num">52%</td><td class="num">0.49</td></tr>
+              <tr><td data-i18n="rowCidiff">CiDiff (paper output, unranked)</td><td class="num">6%</td><td class="num">32%</td><td class="num">44%</td><td class="num">0.55</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="caveat" data-i18n="ciNote">F1 over all reported lines ties CiDiff. Speed on 2,000 random pairs: median 14 ms (LogJuicer 38 ms). Full methodology and every other evaluation, including the weak spots, are in bench/README.md.</p>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <div class="sec-head">
+          <h2 data-i18n="instTitle">Install and connect</h2>
+          <p data-i18n="instSub">The install script picks the right release archive for macOS or Linux (x86_64, aarch64) and checks its SHA-256 before installing to ~/.local/bin. Windows: download the zip from the releases page.</p>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3 data-i18n="inst1">1. Install</h3>
+            <pre class="code-box">curl -fsSL https://raw.githubusercontent.com/pilafbigking/logveer/main/scripts/install.sh | sh
+# or from source
+cargo install --path crates/logveer-cli</pre>
+          </div>
+          <div class="card">
+            <h3 data-i18n="inst2">2. Add to your agent</h3>
+            <pre class="code-box"># Claude Code
+claude mcp add logveer -- logveer mcp
+
+# Cursor: ~/.cursor/mcp.json
+{ "mcpServers": { "logveer": { "command": "logveer", "args": ["mcp"] } } }</pre>
+          </div>
+        </div>
+        <p class="caveat"><a href="https://github.com/pilafbigking/logveer/blob/main/docs/QUICKSTART.md" target="_blank" rel="noopener noreferrer" style="text-decoration: underline;" data-i18n="instMore">Quick start: workflows, configuration and the command reference →</a></p>
+      </div>
+    </section>
+
+    <section id="faq" class="alt">
+      <div class="container">
+        <div class="sec-head">
+          <h2>FAQ</h2>
+        </div>
+        <details>
+          <summary data-i18n="q1">Is it free? Are there limits?</summary>
+          <p data-i18n="a1">Yes. Logveer is open source under the Apache License 2.0, with no limits on file size, number of files or features. There is nothing to buy.</p>
+        </details>
+        <details>
+          <summary data-i18n="q2">Does anything leave my machine?</summary>
+          <p data-i18n="a2">Logveer itself makes no network requests while analysing. It reads files locally and returns results to the agent that called it; those results are redacted by default. What your agent then sends to its model provider is up to the agent.</p>
+        </details>
+        <details>
+          <summary data-i18n="q3">Will it find bugs my agent cannot?</summary>
+          <p data-i18n="a3">In our tests, no: an agent that can run scripts found about as many faults on its own. The gain is cost and time on large logs, where the agent would otherwise read and grep a lot.</p>
+        </details>
+        <details>
+          <summary data-i18n="q4">What kinds of logs work?</summary>
+          <p data-i18n="a4">Line-oriented text logs: Android logcat and bugreports, CI job logs, server and application logs, syslog, kernel logs. Plain text, .gz, .zip, .tar and directories. Comparing against a good run gives the best results; a single file works too.</p>
+        </details>
+        <details>
+          <summary data-i18n="q5">How do I contribute?</summary>
+          <p data-i18n="a5">Issues and pull requests are welcome on GitHub; contributions are accepted under Apache-2.0 (inbound = outbound). A pair of logs where Logveer helped or missed is the most useful report.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-row">
+      <div>Logveer · Apache-2.0</div>
+      <div class="foot-links">
+        <a href="https://github.com/pilafbigking/logveer" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/pilafbigking/logveer/blob/main/docs/QUICKSTART.md" target="_blank" rel="noopener noreferrer" data-i18n="footDocs">Quick start</a>
+        <a href="https://github.com/pilafbigking/logveer/releases" target="_blank" rel="noopener noreferrer" data-i18n="footReleases">Releases</a>
+        <a href="https://github.com/pilafbigking/logveer/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footLicense">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var I18N = {
+        en: {},
+        zh: {
+          illus: "# 示意",
+          navHow: "工作方式",
+          navResults: "实测",
+          navInstall: "安装",
+          navFaq: "常见问题",
+          heroEyebrow: "开源 · Apache-2.0 · 命令行与 MCP · 全部在本机运行",
+          heroTitle: "让 AI 编程助手排查大日志更便宜、更快。",
+          heroLead: "Logveer 对比“失败那次”和“正常几次”的日志，把差异压缩成少量带行号的线索。Claude Code、Cursor 等 MCP 客户端直接调用它，不必在几百 MB 的日志里反复 grep。",
+          heroInstall: "一行命令安装",
+          heroGithub: "GitHub 源码",
+          tagFree: "无文件大小与功能限制",
+          tagRedact: "默认脱敏",
+          howTitle: "它在助手的排查流程里做什么",
+          howSub: "助手先问 Logveer 坏日志从哪里开始不一样，再只读那几段。全部在你的电脑上运行。",
+          h1Title: "与正常日志对比",
+          h1Desc: "先把日志行聚成模板，时间戳、编号、线程顺序不算差异。坏日志里新出现的、消失的、次数暴涨或骤减的、变慢的、数值漂移的，按重要程度排序并给出行号。",
+          h2Title: "小而带行号的回答",
+          h2Desc: "在字节预算内给出几个区域、前后文和正常日志里对应的片段；需要时按行号取原文。崩溃、ANR、被杀、重启排在最前。",
+          h3Title: "本地运行，默认脱敏",
+          h3Desc: "IP、邮箱、令牌与密钥、设备标识、路径里的用户名，在交给模型之前就被替换。Logveer 本身不上传任何内容。",
+          w1Title: "CI：失败的一次 vs 上一次成功",
+          w1Desc: "拉代码、缓存、装依赖、脚本回显这些套话会被降权，坏掉的那一步排在前面。",
+          w2Title: "Android：整机 logcat 或 bugreport",
+          w2Desc: "只保留被测 App（以及系统关于它的报告）；行号仍是原文件的行号。",
+          w3Title: "服务端：坏的一天 vs 好的一天，GB 级",
+          w3Desc: "1.1 GB 文件约 0.3 秒就能按行翻看，完整对比在后台进行。",
+          resTitle: "它能做什么，不能做什么",
+          resSub: "同一个模型（Claude Sonnet）、同一个问题，配与不配 Logveer。回答指向故障行前后 5 行内算找到。",
+          colLarge: "10 对 300 MB – 2 GB 日志",
+          colSmall: "63 个较小的真实样本",
+          colAgent: "助手",
+          colAgentLv: "助手 + Logveer",
+          rowFound: "找到故障",
+          rowCost: "总费用",
+          rowCostRun: "每次费用",
+          rowTime: "耗时中位数",
+          resNote: "找到率的差异不显著（p ≈ 0.18）：Logveer 让大日志排查更便宜、更快，但不会找到模型自己找不到的问题。只测了一个模型、每例跑一次；大日志是半合成的（每一行都是真实手机 logcat，经重排和重复凑到这个体量）。只把 Logveer 的线索包贴给聊天模型效果差得多（33/63、2/10）：应当让助手调用工具。",
+          ciTitle: "公开 CI 失败日志上的排序（CiDiff 数据集，100 对人工标注的 GitHub Actions 成功/失败日志，CC-BY-4.0）",
+          colTool: "工具",
+          colTop1: "第 1 条就是故障行",
+          colTop5: "前 5 条内",
+          colTop10: "前 10 条内",
+          rowKeyword: "关键词搜索（error / failed 等）",
+          rowCidiff: "CiDiff（论文输出，不排序）",
+          ciNote: "按全部输出行算的 F1 与 CiDiff 打平。2,000 对随机样本上耗时中位数 14 ms（LogJuicer 38 ms）。完整方法与其他全部评测（包括弱项）见 bench/README.md。",
+          instTitle: "安装并接入",
+          instSub: "安装脚本会为 macOS 或 Linux（x86_64、aarch64）选对发布包，校验 SHA-256 后装到 ~/.local/bin。Windows 请在 Releases 页面下载 zip。",
+          inst1: "1. 安装",
+          inst2: "2. 接入助手",
+          instMore: "快速上手：典型流程、配置与命令参考 →",
+          q1: "免费吗？有没有限制？",
+          a1: "免费。Logveer 以 Apache License 2.0 开源，没有文件大小、文件数量或功能限制，也没有任何收费项目。",
+          q2: "会有数据离开我的电脑吗？",
+          a2: "Logveer 分析时本身不发任何网络请求。它在本机读文件，把结果交回调用它的助手，结果默认已脱敏。助手之后把什么发给模型服务商，由助手决定。",
+          q3: "它能找到助手找不到的问题吗？",
+          a3: "我们的测试里不能：会写脚本的助手自己找到的故障差不多一样多。收益在大日志上的费用和时间——否则助手要读很多、grep 很多。",
+          q4: "支持哪些日志？",
+          a4: "按行输出的文本日志：Android logcat 与 bugreport、CI 作业日志、服务端与应用日志、syslog、内核日志。纯文本、.gz、.zip、.tar 和目录。有正常日志对比时效果最好，单个文件也能用。",
+          q5: "怎么参与贡献？",
+          a5: "欢迎在 GitHub 提 Issue 和 PR；贡献按 Apache-2.0 接收（inbound = outbound）。最有用的是一组 Logveer 帮上忙或漏掉的日志。",
+          footDocs: "快速上手",
+          footReleases: "发布版本",
+          footLicense: "许可证"
+        },
+        ja: {
+          illus: "# イメージ",
+          navHow: "仕組み",
+          navResults: "実測",
+          navInstall: "インストール",
+          navFaq: "FAQ",
+          heroEyebrow: "オープンソース · Apache-2.0 · CLI と MCP · すべてローカルで実行",
+          heroTitle: "AI コーディングエージェントの大規模ログ調査を、より安く、より速く。",
+          heroLead: "Logveer は失敗した実行のログを正常な実行のログと比較し、差分を行番号付きの少数の手がかりにまとめます。Claude Code、Cursor などの MCP クライアントが直接呼び出すので、数百 MB のログを grep し続ける必要がありません。",
+          heroInstall: "1 行でインストール",
+          heroGithub: "GitHub のソース",
+          tagFree: "サイズ・機能の制限なし",
+          tagRedact: "既定でマスキング",
+          howTitle: "エージェントの調査フローでの役割",
+          howSub: "エージェントはまず Logveer に失敗ログがどこから分岐したかを聞き、その部分だけを読みます。すべて手元のマシンで動きます。",
+          h1Title: "正常ログとの比較",
+          h1Desc: "ログ行をテンプレートにまとめるので、タイムスタンプや ID、スレッド順は差分になりません。失敗ログで新たに出た行、消えた行、急増・急減、遅くなった処理、数値のずれを行番号付きで順位づけします。",
+          h2Title: "小さく、行番号付きの回答",
+          h2Desc: "バイト予算内でいくつかの領域と前後の文脈、正常ログ側の対応箇所を返し、必要に応じて行番号で原文を取得します。クラッシュ、ANR、強制終了、再起動を先頭に並べます。",
+          h3Title: "ローカル実行、既定でマスキング",
+          h3Desc: "IP アドレス、メール、トークンや鍵、端末 ID、パス中のユーザー名はモデルに渡る前に置き換えられます。Logveer 自体は何もアップロードしません。",
+          w1Title: "CI：失敗した実行 vs 直前の成功",
+          w1Desc: "チェックアウト、キャッシュ、依存関係のインストール、シェルのエコーは順位を下げるので、壊れたステップが先頭に来ます。",
+          w2Title: "Android：端末全体の logcat や bugreport",
+          w2Desc: "テスト対象アプリ（とシステムによるそのアプリの報告）だけを残します。行番号は元ファイルのままです。",
+          w3Title: "サーバー：悪い日 vs 良い日、GB 級",
+          w3Desc: "1.1 GB のファイルも約 0.3 秒で行を閲覧でき、完全な比較はバックグラウンドで進みます。",
+          resTitle: "できること、できないこと",
+          resSub: "同じモデル（Claude Sonnet）、同じ課題で、Logveer あり・なしを比較。故障行の前後 5 行以内を指せば発見とみなします。",
+          colLarge: "300 MB – 2 GB のログ 10 組",
+          colSmall: "小さめの実データ 63 件",
+          colAgent: "エージェント",
+          colAgentLv: "エージェント + Logveer",
+          rowFound: "故障を発見",
+          rowCost: "総費用",
+          rowCostRun: "1 回あたり費用",
+          rowTime: "所要時間の中央値",
+          resNote: "発見率の差は統計的に有意ではありません（p ≈ 0.18）。Logveer は大規模ログの調査を安く速くしますが、モデルが自力で見つけられない問題を見つけるわけではありません。モデルは 1 種類、各ケース 1 回のみ。大規模ログは半合成です（各行は実機の logcat で、並べ替えと繰り返しでサイズを作っています）。Logveer の手がかりパックだけをチャットに貼った場合ははるかに悪い結果でした（33/63、2/10）。エージェントにツールとして呼ばせてください。",
+          ciTitle: "公開 CI 失敗ログでの順位（CiDiff データセット、人手ラベル付き GitHub Actions 成功/失敗 100 組、CC-BY-4.0）",
+          colTool: "ツール",
+          colTop1: "1 位が故障行",
+          colTop5: "上位 5 件以内",
+          colTop10: "上位 10 件以内",
+          rowKeyword: "キーワード検索（error / failed など）",
+          rowCidiff: "CiDiff（論文の出力、順位なし）",
+          ciNote: "全出力行で見た F1 は CiDiff と同等。ランダム 2,000 組での所要時間の中央値は 14 ms（LogJuicer 38 ms）。手法の詳細と弱点を含む他の評価はすべて bench/README.md にあります。",
+          instTitle: "インストールと接続",
+          instSub: "インストールスクリプトは macOS / Linux（x86_64、aarch64）に合うリリースを選び、SHA-256 を確認してから ~/.local/bin に入れます。Windows は Releases ページから zip をダウンロードしてください。",
+          inst1: "1. インストール",
+          inst2: "2. エージェントに追加",
+          instMore: "クイックスタート：典型的な使い方、設定、コマンド一覧 →",
+          q1: "無料ですか？制限はありますか？",
+          a1: "無料です。Logveer は Apache License 2.0 のオープンソースで、ファイルサイズ・ファイル数・機能の制限はなく、購入するものもありません。",
+          q2: "データが手元から出ていきますか？",
+          a2: "Logveer 自体は解析中にネットワーク通信をしません。ファイルをローカルで読み、呼び出したエージェントに結果を返します（既定でマスキング済み）。その後エージェントがモデル提供元に何を送るかはエージェント次第です。",
+          q3: "エージェントが見つけられないバグを見つけられますか？",
+          a3: "私たちのテストでは、いいえ。スクリプトを書けるエージェントは自力でもほぼ同数の故障を見つけました。効果は大規模ログでの費用と時間です。",
+          q4: "どんなログに対応していますか？",
+          a4: "行単位のテキストログ：Android logcat と bugreport、CI ジョブのログ、サーバー・アプリのログ、syslog、カーネルログ。プレーンテキスト、.gz、.zip、.tar、ディレクトリ。正常ログと比較すると最も効果的ですが、単一ファイルでも使えます。",
+          q5: "貢献するには？",
+          a5: "GitHub での Issue と Pull Request を歓迎します。貢献は Apache-2.0 で受け付けます（inbound = outbound）。Logveer が役立った・見逃したログの組が最も有用な報告です。",
+          footDocs: "クイックスタート",
+          footReleases: "リリース",
+          footLicense: "ライセンス"
+        }
+      };
+
+      // English is the markup itself; remember it so switching back restores it.
+      var nodes = document.querySelectorAll("[data-i18n]");
+      for (var n = 0; n < nodes.length; n++) {
+        var k = nodes[n].getAttribute("data-i18n");
+        if (!(k in I18N.en)) I18N.en[k] = nodes[n].textContent;
+      }
+
+      function detectLang() {
+        try {
+          var saved = localStorage.getItem("logveer.site.lang");
+          if (saved && I18N[saved]) return saved;
+        } catch (e) {}
+        var nav = (navigator.language || "en").toLowerCase();
+        if (nav.indexOf("zh") === 0) return "zh";
+        if (nav.indexOf("ja") === 0) return "ja";
+        return "en";
+      }
+
+      function applyLang(lang) {
+        if (!I18N[lang]) lang = "en";
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : lang;
+        var dict = I18N[lang];
+        for (var i = 0; i < nodes.length; i++) {
+          var key = nodes[i].getAttribute("data-i18n");
+          var text = dict[key] || I18N.en[key];
+          if (text) nodes[i].textContent = text;
+        }
+        var btns = document.querySelectorAll(".lang-btn");
+        for (var j = 0; j < btns.length; j++) {
+          btns[j].classList.toggle("active", btns[j].getAttribute("data-lang") === lang);
+        }
+        try { localStorage.setItem("logveer.site.lang", lang); } catch (e) {}
+      }
+
+      var langBtns = document.querySelectorAll(".lang-btn");
+      for (var i = 0; i < langBtns.length; i++) {
+        langBtns[i].addEventListener("click", function () {
+          applyLang(this.getAttribute("data-lang"));
+        });
+      }
+      applyLang(detectLang());
+    })();
+  </script>
+</body>
+</html>
