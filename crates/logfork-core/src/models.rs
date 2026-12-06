@@ -108,7 +108,7 @@ impl FromIterator<Option<i64>> for Timestamps {
 pub struct Tags {
     ids: Vec<u32>,
     names: Vec<Arc<str>>,
-    lookup: HashMap<Arc<str>, u32>,
+    lookup: HashMap<Arc<str>, u32, FxBuild>,
 }
 
 impl Tags {
@@ -283,3 +283,61 @@ pub struct AiDiagnosisResult {
 /// Ranges in this crate are half-open entry ranges: `(start, end)` covers
 /// `start..end`.
 pub type EntryRange = (usize, usize);
+
+/// Fast non-cryptographic hasher (the "Fx" multiply-rotate scheme) for the
+/// per-entry hash maps on the indexing hot path. Keys come from the log
+/// itself and only group candidates, so HashDoS resistance is not needed.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FxBuild;
+
+pub(crate) struct FxHasher(u64);
+
+impl std::hash::BuildHasher for FxBuild {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0)
+    }
+}
+
+impl FxHasher {
+    const K: u64 = 0xf135_7aea_2e62_a9c5;
+    #[inline]
+    fn add(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(26) ^ w).wrapping_mul(Self::K);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.add(u64::from_le_bytes(*c));
+        }
+        if !rest.is_empty() {
+            let mut b = [0u8; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(b) ^ ((rest.len() as u64) << 56));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(u64::from(i));
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}

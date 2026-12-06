@@ -18,6 +18,7 @@
 //! lines carry a prefix, a line without prefix is merged into the preceding
 //! prefixed entry.
 
+use crate::drain::PreparedBatch;
 use crate::error::CoreError;
 use crate::models::{FileIndexMeta, IndexedLogFile, LogSource, Tags, Timestamps};
 use crate::timestamp::{
@@ -89,9 +90,10 @@ pub fn index_path(
     match detect_kind(&head[..n]) {
         Kind::Plain => {
             f.seek(SeekFrom::Start(0))?;
-            let mut builder = Builder::new(opts, assigner);
-            let size = stream_reader(&mut f, &mut builder)?;
-            Ok(builder.finish(name, size, LogSource::File(path.to_path_buf())))
+            let mut rec = Recorder::new(opts, assigner);
+            let (size, lines) =
+                pipeline(opts, &mut rec, |sp, emit| stream_reader(&mut f, sp, emit))?;
+            Ok(rec.finish(name, size, lines, LogSource::File(path.to_path_buf())))
         }
         Kind::Gzip => {
             f.seek(SeekFrom::Start(0))?;
@@ -128,18 +130,23 @@ fn index_memory(
     opts: &IndexOptions,
     assigner: &mut dyn TemplateAssigner,
 ) -> Result<IndexedLogFile> {
-    let mut builder = Builder::new(opts, assigner);
-    builder.prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
-    let mut start = 0usize;
-    for nl in memchr::memchr_iter(b'\n', &bytes) {
-        builder.push_line(start as u64, &bytes[start..nl])?;
-        start = nl + 1;
-    }
-    if start < bytes.len() {
-        builder.push_line(start as u64, &bytes[start..])?;
-    }
-    let size = bytes.len() as u64;
-    Ok(builder.finish(name, size, LogSource::Memory(Arc::new(bytes))))
+    let mut rec = Recorder::new(opts, assigner);
+    let (size, lines) = pipeline(opts, &mut rec, |sp, emit| {
+        sp.prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
+        let mut start = 0usize;
+        for nl in memchr::memchr_iter(b'\n', &bytes) {
+            sp.push_line(start as u64, &bytes[start..nl])?;
+            start = nl + 1;
+            if let Some(b) = sp.take_full() {
+                emit(b);
+            }
+        }
+        if start < bytes.len() {
+            sp.push_line(start as u64, &bytes[start..])?;
+        }
+        Ok(bytes.len() as u64)
+    })?;
+    Ok(rec.finish(name, size, lines, LogSource::Memory(Arc::new(bytes))))
 }
 
 fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
@@ -155,9 +162,13 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
     Ok(filled)
 }
 
-/// Feed every line of `r` to `builder` using a reusable chunk buffer.
-/// Returns the total number of bytes read.
-fn stream_reader(r: &mut impl Read, builder: &mut Builder<'_>) -> Result<u64> {
+/// Feed every line of `r` to the splitter using a reusable chunk buffer,
+/// handing on full batches. Returns the total number of bytes read.
+fn stream_reader(
+    r: &mut impl Read,
+    builder: &mut Splitter<'_>,
+    emit: &mut dyn FnMut(Batch),
+) -> Result<u64> {
     let mut buf = vec![0u8; CHUNK];
     let mut filled = read_full(r, &mut buf)?;
     builder.prefixed_mode = detect_prefixed(&buf[..filled.min(SAMPLE_BYTES)]);
@@ -172,6 +183,9 @@ fn stream_reader(r: &mut impl Read, builder: &mut Builder<'_>) -> Result<u64> {
             let end = slice_start + nl;
             builder.push_line(base + start as u64, &buf[start..end])?;
             start = end + 1;
+            if let Some(b) = builder.take_full() {
+                emit(b);
+            }
         }
         if eof {
             break;
@@ -263,7 +277,12 @@ fn clean_line<'a>(raw: &'a [u8], scratch: &'a mut Vec<u8>) -> Cow<'a, str> {
     } else {
         raw
     };
-    String::from_utf8_lossy(bytes)
+    // Valid UTF-8 (nearly every line) is checked much faster than the
+    // lossy decoder walks it.
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(bytes),
+    }
 }
 
 /// Strip ANSI / VT100 escape sequences (CSI, OSC, two-byte ESC sequences).
@@ -320,18 +339,14 @@ fn message_part<'a>(text: &'a str, p: &ParsedPrefix) -> &'a str {
     &text[p.message_start..]
 }
 
-struct Builder<'a> {
+/// Lines in, entries out: merges continuation lines into entries and hands
+/// them on in batches. Runs on its own thread for plain files so reading
+/// and parsing overlap with template assignment (`Recorder`).
+struct Splitter<'a> {
     opts: &'a IndexOptions,
-    assigner: &'a mut dyn TemplateAssigner,
     prefixed_mode: bool,
-
-    entry_offsets: Vec<(u64, u32)>,
-    entry_raw_line_no: Vec<u32>,
-    entry_timestamps: Timestamps,
-    entry_templates: Vec<u32>,
-    entry_modules: Tags,
-    template_index: HashMap<u32, Vec<u32>>,
     total_raw_lines: usize,
+    batch: Batch,
 
     // Entry being built.
     active: bool,
@@ -350,19 +365,31 @@ struct Builder<'a> {
     scratch: Vec<u8>,
 }
 
-impl<'a> Builder<'a> {
-    fn new(opts: &'a IndexOptions, assigner: &'a mut dyn TemplateAssigner) -> Self {
+/// Finished entries: messages and tags are packed into one string.
+#[derive(Default)]
+struct Batch {
+    text: String,
+    items: Vec<Item>,
+}
+
+struct Item {
+    offset: (u64, u32),
+    line_no: usize,
+    ts: Option<i64>,
+    module: Option<(usize, usize)>,
+    msg: (usize, usize),
+}
+
+/// Entries per batch handed from the splitter thread to the recorder.
+const BATCH_ENTRIES: usize = 4096;
+
+impl<'a> Splitter<'a> {
+    fn new(opts: &'a IndexOptions) -> Self {
         Self {
             opts,
-            assigner,
             prefixed_mode: false,
-            entry_offsets: Vec::new(),
-            entry_raw_line_no: Vec::new(),
-            entry_timestamps: Timestamps::default(),
-            entry_templates: Vec::new(),
-            entry_modules: Tags::default(),
-            template_index: HashMap::new(),
             total_raw_lines: 0,
+            batch: Batch::default(),
             active: false,
             start: 0,
             end: 0,
@@ -445,29 +472,108 @@ impl<'a> Builder<'a> {
         let len = u32::try_from(self.end - self.start).map_err(|_| {
             CoreError::Unsupported(format!("entry at byte {} is longer than 4 GiB", self.start))
         })?;
-        let t = self.assigner.assign(self.opts.file_idx, &self.msg);
-        self.record((self.start, len), t);
+        self.emit((self.start, len));
         Ok(())
     }
 
-    fn record(&mut self, offset: (u64, u32), t: u32) {
-        let idx = entry_u32(self.entry_offsets.len());
-        self.entry_offsets.push(offset);
-        self.entry_raw_line_no.push(entry_u32(self.line_no));
-        self.entry_timestamps.push(self.ts);
-        self.entry_templates.push(t);
-        self.entry_modules.push(self.module.take().as_deref());
-        self.template_index.entry(t).or_default().push(idx);
+    fn emit(&mut self, offset: (u64, u32)) {
+        let b = &mut self.batch;
+        let module = self.module.take().map(|m| {
+            let s = b.text.len();
+            b.text.push_str(&m);
+            (s, b.text.len())
+        });
+        let s = b.text.len();
+        b.text.push_str(&self.msg);
+        b.items.push(Item {
+            offset,
+            line_no: self.line_no,
+            ts: self.ts,
+            module,
+            msg: (s, b.text.len()),
+        });
     }
 
-    fn finish(mut self, path: String, size_bytes: u64, source: LogSource) -> IndexedLogFile {
+    /// A full batch, if one is ready.
+    fn take_full(&mut self) -> Option<Batch> {
+        (self.batch.items.len() >= BATCH_ENTRIES).then(|| std::mem::take(&mut self.batch))
+    }
+
+    /// Flush the last entry and return the remaining batch.
+    fn finish(&mut self) -> Batch {
         // flush() only fails on oversized entries, which push_line already
         // surfaced for every earlier entry; the last one is checked here too.
-        if self.flush().is_err() {
+        if self.active && self.flush().is_err() {
             // Keep the index consistent: record the entry clipped to u32::MAX.
-            let t = self.assigner.assign(self.opts.file_idx, &self.msg);
-            self.record((self.start, u32::MAX), t);
+            self.emit((self.start, u32::MAX));
         }
+        std::mem::take(&mut self.batch)
+    }
+}
+
+/// Assigns templates to entries in file order and builds the index arrays.
+struct Recorder<'a> {
+    file_idx: usize,
+    assigner: &'a mut dyn TemplateAssigner,
+    entry_offsets: Vec<(u64, u32)>,
+    entry_raw_line_no: Vec<u32>,
+    entry_timestamps: Timestamps,
+    entry_templates: Vec<u32>,
+    entry_modules: Tags,
+    /// template id -> entries while building: dense by id (template ids
+    /// are small and contiguous), with a map for any outlier id.
+    dense_index: Vec<Vec<u32>>,
+    template_index: HashMap<u32, Vec<u32>>,
+}
+
+impl<'a> Recorder<'a> {
+    fn new(opts: &IndexOptions, assigner: &'a mut dyn TemplateAssigner) -> Self {
+        Self {
+            file_idx: opts.file_idx,
+            assigner,
+            entry_offsets: Vec::new(),
+            entry_raw_line_no: Vec::new(),
+            entry_timestamps: Timestamps::default(),
+            entry_templates: Vec::new(),
+            entry_modules: Tags::default(),
+            dense_index: Vec::new(),
+            template_index: HashMap::new(),
+        }
+    }
+
+    fn consume(&mut self, b: &Batch, prep: Option<&PreparedBatch>) {
+        for (i, it) in b.items.iter().enumerate() {
+            let t = match (prep, self.assigner.as_drain()) {
+                (Some(p), Some(d)) => d.commit(self.file_idx, p, i),
+                _ => self
+                    .assigner
+                    .assign(self.file_idx, &b.text[it.msg.0..it.msg.1]),
+            };
+            let idx = entry_u32(self.entry_offsets.len());
+            self.entry_offsets.push(it.offset);
+            self.entry_raw_line_no.push(entry_u32(it.line_no));
+            self.entry_timestamps.push(it.ts);
+            self.entry_templates.push(t);
+            self.entry_modules
+                .push(it.module.map(|(s, e)| &b.text[s..e]));
+            match self.dense_index.get_mut(t as usize) {
+                Some(v) => v.push(idx),
+                None if t < DENSE_TEMPLATE_IDS => {
+                    self.dense_index.resize_with(t as usize + 1, Vec::new);
+                    self.dense_index[t as usize].push(idx);
+                }
+                None => self.template_index.entry(t).or_default().push(idx),
+            }
+        }
+    }
+
+    fn finish(
+        mut self,
+        path: String,
+        size_bytes: u64,
+        total_raw_lines: usize,
+        source: LogSource,
+    ) -> IndexedLogFile {
         let first = self.entry_timestamps.iter().flatten().next();
         let last = self.entry_timestamps.iter().rev().flatten().next();
         // Vec growth leaves up to half of each array unused.
@@ -476,6 +582,11 @@ impl<'a> Builder<'a> {
         self.entry_timestamps.shrink_to_fit();
         self.entry_templates.shrink_to_fit();
         self.entry_modules.shrink_to_fit();
+        for (t, v) in (0u32..).zip(std::mem::take(&mut self.dense_index)) {
+            if !v.is_empty() {
+                self.template_index.insert(t, v);
+            }
+        }
         for v in self.template_index.values_mut() {
             v.shrink_to_fit();
         }
@@ -484,7 +595,7 @@ impl<'a> Builder<'a> {
                 path,
                 size_bytes,
                 total_entries: self.entry_offsets.len(),
-                total_raw_lines: self.total_raw_lines,
+                total_raw_lines,
                 start_timestamp_ms: first,
                 end_timestamp_ms: last,
             },
@@ -498,6 +609,80 @@ impl<'a> Builder<'a> {
         }
     }
 }
+
+/// Run `feed` (which pushes every line into a splitter) on its own thread
+/// while the calling thread assigns templates in file order. With a Drain,
+/// worker threads prepare each batch's messages in between. The result is
+/// the same as doing everything on one thread. Returns `feed`'s value
+/// (bytes read) and the raw line count.
+fn pipeline<F>(opts: &IndexOptions, rec: &mut Recorder<'_>, feed: F) -> Result<(u64, usize)>
+where
+    F: FnOnce(&mut Splitter<'_>, &mut dyn FnMut(Batch)) -> Result<u64> + Send,
+{
+    type Done = (usize, Batch, Option<PreparedBatch>);
+    let depth = rec.assigner.as_drain().map(|d| d.config.depth);
+    let workers = match depth {
+        Some(_) => std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .saturating_sub(2)
+            .clamp(1, 6),
+        None => 0,
+    };
+    std::thread::scope(|sc| {
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<Done>(workers * 2 + 4);
+        let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<(usize, Batch)>(workers * 2 + 2);
+        let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
+        for _ in 0..workers {
+            let (done_tx, work_rx, depth) = (done_tx.clone(), work_rx.clone(), depth.unwrap_or(0));
+            sc.spawn(move || {
+                loop {
+                    // Hold the lock only while taking a job.
+                    let job = work_rx.lock().map_or(None, |r| r.recv().ok());
+                    let Some((seq, batch)) = job else { break };
+                    let mut p = PreparedBatch::default();
+                    for it in &batch.items {
+                        p.push(depth, &batch.text[it.msg.0..it.msg.1]);
+                    }
+                    if done_tx.send((seq, batch, Some(p))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let to_workers = workers > 0;
+        let direct_tx = done_tx;
+        let h = sc.spawn(move || {
+            let mut sp = Splitter::new(opts);
+            let mut seq = 0usize;
+            // A send only fails if the recorder side went away (panicked).
+            let mut send = |b: Batch| {
+                if to_workers {
+                    let _ = work_tx.send((seq, b));
+                } else {
+                    let _ = direct_tx.send((seq, b, None));
+                }
+                seq += 1;
+            };
+            let size = feed(&mut sp, &mut send)?;
+            send(sp.finish());
+            Ok::<_, CoreError>((size, sp.total_raw_lines))
+        });
+        // Batches can come back out of order from the workers.
+        let mut pending = std::collections::BTreeMap::new();
+        let mut next = 0usize;
+        for (seq, b, p) in done_rx {
+            pending.insert(seq, (b, p));
+            while let Some((b, p)) = pending.remove(&next) {
+                rec.consume(&b, p.as_ref());
+                next += 1;
+            }
+        }
+        h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+/// Template ids below this are indexed densely while building.
+const DENSE_TEMPLATE_IDS: u32 = 1 << 20;
 
 /// Entry indices and line numbers are stored as `u32` to halve the index.
 fn entry_u32(n: usize) -> u32 {

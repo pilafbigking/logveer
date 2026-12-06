@@ -32,4 +32,11 @@ pub use error::{CoreError, Result};
 /// same message shape in a good and a bad file gets the same id.
 pub trait TemplateAssigner {
     fn assign(&mut self, file_idx: usize, message: &str) -> u32;
+
+    /// The Drain behind this assigner, if any. The indexer then prepares
+    /// messages on worker threads and commits them in order
+    /// ([`drain::Drain::commit`]), with the same result as `assign`.
+    fn as_drain(&mut self) -> Option<&mut drain::Drain> {
+        None
+    }
 }

@@ -26,6 +26,7 @@
 //!    look like drift.
 
 use crate::TemplateAssigner;
+use crate::models::FxBuild;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -125,8 +126,18 @@ struct Cluster {
 pub struct Drain {
     pub config: DrainConfig,
     clusters: Vec<Cluster>,
-    leaves: HashMap<u64, Vec<u32>>,
-    hasher: std::collections::hash_map::RandomState,
+    leaves: HashMap<u64, Vec<u32>, FxBuild>,
+    /// Token buffer reused across calls (empty between calls).
+    tok_buf: Vec<MTok<'static>>,
+    /// Scratch for single-message `assign`.
+    one: PreparedBatch,
+}
+
+/// An empty `Vec<U>` reusing `v`'s allocation (same size and alignment), so
+/// per-message token buffers are not allocated and freed for every line.
+fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!()).collect()
 }
 
 impl Drain {
@@ -134,8 +145,9 @@ impl Drain {
         Self {
             config,
             clusters: Vec::new(),
-            leaves: HashMap::new(),
-            hasher: std::collections::hash_map::RandomState::new(),
+            leaves: HashMap::default(),
+            tok_buf: Vec::new(),
+            one: PreparedBatch::default(),
         }
     }
 
@@ -161,26 +173,27 @@ impl Drain {
             .and_then(|c| c.stats.get(file_idx))
             .map_or(&[], Vec::as_slice)
     }
+}
 
-    fn leaf_key(&self, toks: &[MTok<'_>]) -> u64 {
-        let mut h = self.hasher.build_hasher();
-        h.write_usize(toks.len());
-        for t in toks.iter().take(self.config.depth.saturating_sub(2)) {
-            match t {
-                MTok::Lit(s) => {
-                    h.write_u8(1);
-                    h.write(s.as_bytes());
-                }
-                MTok::Wild => h.write_u8(2),
-                MTok::KeyWild(k) => {
-                    h.write_u8(3);
-                    h.write(k.as_bytes());
-                }
+/// Tree leaf of a message: token count and its first `depth - 2` tokens.
+fn leaf_key(depth: usize, toks: &[MTok<'_>]) -> u64 {
+    let mut h = FxBuild.build_hasher();
+    h.write_usize(toks.len());
+    for t in toks.iter().take(depth.saturating_sub(2)) {
+        match t {
+            MTok::Lit(s) => {
+                h.write_u8(1);
+                h.write(s.as_bytes());
             }
-            h.write_u8(0xff);
+            MTok::Wild => h.write_u8(2),
+            MTok::KeyWild(k) => {
+                h.write_u8(3);
+                h.write(k.as_bytes());
+            }
         }
-        h.finish()
+        h.write_u8(0xff);
     }
+    h.finish()
 }
 
 fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<f32> {
@@ -267,9 +280,57 @@ fn render(tpl: &[TTok]) -> String {
     s
 }
 
-impl TemplateAssigner for Drain {
-    fn assign(&mut self, file_idx: usize, message: &str) -> u32 {
-        let raw: Vec<&str> = message.split_ascii_whitespace().take(MAX_TOKENS).collect();
+/// Messages prepared for [`Drain::commit`]: their tokens, tree key and the
+/// numbers in variable positions. Preparing needs no shared state, so the
+/// indexer does it on worker threads; committing (matching and merging
+/// templates) stays in file order, which keeps results identical to
+/// assigning one message at a time.
+#[derive(Debug, Default)]
+pub struct PreparedBatch {
+    /// Token text of every message (literal tokens and keys).
+    arena: String,
+    toks: Vec<PTok>,
+    msgs: Vec<PMsg>,
+    nums: Vec<(u32, f64)>,
+    /// Scratch reused between messages (empty between calls).
+    raw_buf: Vec<&'static str>,
+    tok_buf: Vec<MTok<'static>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PTok {
+    Lit(u32, u32),
+    Wild,
+    KeyWild(u32, u32),
+}
+
+#[derive(Debug)]
+struct PMsg {
+    toks: (usize, usize),
+    key: u64,
+    nums: (usize, usize),
+}
+
+impl PreparedBatch {
+    pub fn clear(&mut self) {
+        self.arena.clear();
+        self.toks.clear();
+        self.msgs.clear();
+        self.nums.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.msgs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.msgs.is_empty()
+    }
+
+    /// Prepare one message for a Drain with tree depth `depth`.
+    pub fn push(&mut self, depth: usize, message: &str) {
+        let mut raw: Vec<&str> = recycle(std::mem::take(&mut self.raw_buf));
+        raw.extend(message.split_ascii_whitespace().take(MAX_TOKENS));
         // Rewritten tokens only (rare): no allocation for most messages.
         let mut shaped: Vec<(usize, String)> = Vec::new();
         for (i, t) in raw.iter().enumerate() {
@@ -278,15 +339,78 @@ impl TemplateAssigner for Drain {
             }
         }
         let mut next = shaped.iter().peekable();
-        let toks: Vec<MTok<'_>> = raw
-            .iter()
-            .enumerate()
-            .map(|(i, t)| match next.next_if(|(j, _)| *j == i) {
-                Some((_, o)) => mask(o),
-                None => mask(t),
-            })
-            .collect();
-        let key = self.leaf_key(&toks);
+        let mut toks: Vec<MTok<'_>> = recycle(std::mem::take(&mut self.tok_buf));
+        toks.extend(
+            raw.iter()
+                .enumerate()
+                .map(|(i, t)| match next.next_if(|(j, _)| *j == i) {
+                    Some((_, o)) => mask(o),
+                    None => mask(t),
+                }),
+        );
+        let key = leaf_key(depth, &toks);
+
+        // Numbers in variable positions, for the per-slot statistics.
+        let n0 = self.nums.len();
+        for (pos, (t, r)) in toks.iter().zip(&raw).enumerate() {
+            let value_src = match t {
+                MTok::Wild if label_before(&raw, pos).is_some_and(is_counter_label) => continue,
+                MTok::Wild => *r,
+                MTok::KeyWild(k) => {
+                    if is_id_key(k) {
+                        continue;
+                    }
+                    &r[k.len() + 1..]
+                }
+                MTok::Lit(_) => continue,
+            };
+            if let Some(v) = parse_number(value_src) {
+                self.nums.push((pos as u32, v));
+            }
+        }
+
+        let t0 = self.toks.len();
+        for t in &toks {
+            let mut put = |s: &str| {
+                let a = self.arena.len() as u32;
+                self.arena.push_str(s);
+                (a, self.arena.len() as u32)
+            };
+            self.toks.push(match t {
+                MTok::Lit(x) => {
+                    let (a, b) = put(x);
+                    PTok::Lit(a, b)
+                }
+                MTok::Wild => PTok::Wild,
+                MTok::KeyWild(k) => {
+                    let (a, b) = put(k);
+                    PTok::KeyWild(a, b)
+                }
+            });
+        }
+        self.msgs.push(PMsg {
+            toks: (t0, self.toks.len()),
+            key,
+            nums: (n0, self.nums.len()),
+        });
+        drop(next);
+        self.tok_buf = recycle(toks);
+        self.raw_buf = recycle(raw);
+    }
+}
+
+impl Drain {
+    /// Assign message `i` of a prepared batch (in file order).
+    pub fn commit(&mut self, file_idx: usize, b: &PreparedBatch, i: usize) -> u32 {
+        let m = &b.msgs[i];
+        let arena = |x: u32, y: u32| &b.arena[x as usize..y as usize];
+        let mut toks: Vec<MTok<'_>> = recycle(std::mem::take(&mut self.tok_buf));
+        toks.extend(b.toks[m.toks.0..m.toks.1].iter().map(|t| match *t {
+            PTok::Lit(x, y) => MTok::Lit(arena(x, y)),
+            PTok::Wild => MTok::Wild,
+            PTok::KeyWild(x, y) => MTok::KeyWild(arena(x, y)),
+        }));
+        let key = m.key;
 
         let mut best: Option<(u32, f32)> = None;
         if let Some(ids) = self.leaves.get(&key) {
@@ -335,26 +459,30 @@ impl TemplateAssigner for Drain {
             c.stats.resize_with(file_idx + 1, Vec::new);
         }
         let slots = &mut c.stats[file_idx];
-        for (pos, (t, r)) in toks.iter().zip(&raw).enumerate() {
-            let value_src = match t {
-                MTok::Wild if label_before(&raw, pos).is_some_and(is_counter_label) => continue,
-                MTok::Wild => *r,
-                MTok::KeyWild(k) => {
-                    if is_id_key(k) {
-                        continue;
-                    }
-                    &r[k.len() + 1..]
-                }
-                MTok::Lit(_) => continue,
-            };
-            if let Some(v) = parse_number(value_src) {
-                if slots.len() <= pos {
-                    slots.resize(toks.len(), SlotStats::default());
-                }
-                slots[pos].add(v);
+        for &(pos, v) in &b.nums[m.nums.0..m.nums.1] {
+            let pos = pos as usize;
+            if slots.len() <= pos {
+                slots.resize(toks.len(), SlotStats::default());
             }
+            slots[pos].add(v);
         }
+        self.tok_buf = recycle(toks);
         id
+    }
+}
+
+impl TemplateAssigner for Drain {
+    fn assign(&mut self, file_idx: usize, message: &str) -> u32 {
+        let mut one = std::mem::take(&mut self.one);
+        one.clear();
+        one.push(self.config.depth, message);
+        let id = self.commit(file_idx, &one, 0);
+        self.one = one;
+        id
+    }
+
+    fn as_drain(&mut self) -> Option<&mut Drain> {
+        Some(self)
     }
 }
 
