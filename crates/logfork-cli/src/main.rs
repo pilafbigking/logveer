@@ -4,8 +4,9 @@ mod html;
 mod mcp;
 mod report;
 
-use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef};
+use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
 use logfork_core::diff_engine::DiffConfig;
+use logfork_core::line_index::LineIndex;
 use logfork_core::redactor::{Redactor, RedactorConfig};
 use logfork_core::synth::{SynthSpec, generate};
 use report::{Scrub, file_label, first_line};
@@ -21,6 +22,7 @@ USAGE:
   logfork export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
   logfork segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logfork lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
+  logfork view <FILE> [--from LINE] [--limit N]   (raw lines at once, no analysis)
   logfork redact [FILE|-] [--map]
   logfork sample --out <DIR> [--size-mb N] [--seed N]
   logfork mcp            (MCP server on stdio, for Claude Code / Cursor)
@@ -34,6 +36,9 @@ Each may repeat or take a comma list; an entry is kept when it matches any.
 Use it on whole-device logs (full adb logcat): background noise from other
 apps otherwise dominates the result.
 
+--progress (diff, export, segments, lines): print to stderr when the files'
+lines are readable and how far the analysis is.
+
 Files may be plain text, .gz or .zip. Line numbers are 1-based and always
 refer to the original files.";
 
@@ -44,6 +49,7 @@ fn main() -> ExitCode {
         Some("export") => cmd_export(&args[1..]),
         Some("segments") => cmd_segments(&args[1..]),
         Some("lines") => cmd_lines(&args[1..]),
+        Some("view") => cmd_view(&args[1..]),
         Some("redact") => cmd_redact(&args[1..]),
         Some("sample") => cmd_sample(&args[1..]),
         Some("mcp") => mcp::serve().map_err(|e| e.to_string()),
@@ -72,7 +78,14 @@ struct Args {
     positional: Vec<String>,
 }
 
-const BARE: &[&str] = &["--json", "--map", "--no-redact", "--include-self"];
+const BARE: &[&str] = &[
+    "--json",
+    "--map",
+    "--no-redact",
+    "--include-self",
+    "--all-lines",
+    "--progress",
+];
 
 impl Args {
     fn parse(a: &[String]) -> Result<Self, String> {
@@ -150,7 +163,65 @@ fn open(a: &Args) -> Result<Analysis, String> {
         filter: filter(a)?,
         ..AnalysisOptions::default()
     };
-    Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())
+    if !a.flag("--progress") {
+        return Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string());
+    }
+    let t = std::time::Instant::now();
+    let s = Analysis::start(
+        good.into_iter().map(Input::Path).collect(),
+        Input::Path(bad),
+        &opts,
+    )
+    .map_err(|e| e.to_string())?;
+    let lines: usize = (0..s.n_good())
+        .map(FileRef::Good)
+        .chain([FileRef::Bad])
+        .map(|r| s.lines(r).map_or(0, |l| l.line_count()))
+        .sum();
+    eprintln!("lines ready: {lines} lines in {} ms", s.lines_ms());
+    let mut last = u64::MAX;
+    while !s.is_ready() {
+        let (done, total) = s.progress();
+        let pct = (done * 100).checked_div(total).unwrap_or(100);
+        if pct / 10 != last / 10 {
+            eprintln!("indexing: {pct}%");
+            last = pct;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let an = s.wait().map_err(|e| e.to_string())?;
+    eprintln!("analysis ready: {} ms", t.elapsed().as_millis());
+    Ok(an)
+}
+
+fn cmd_view(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let path = PathBuf::from(a.positional.first().ok_or("give a FILE")?);
+    let t = std::time::Instant::now();
+    let ix = match logfork_core::indexer::load(&path).map_err(|e| e.to_string())? {
+        None => LineIndex::from_file(&path).map_err(|e| e.to_string())?,
+        Some(bytes) => LineIndex::from_bytes(&path.display().to_string(), bytes),
+    };
+    eprintln!(
+        "{}: {} lines, {} bytes, indexed in {} ms",
+        ix.path(),
+        ix.line_count(),
+        ix.size_bytes(),
+        t.elapsed().as_millis()
+    );
+    let from = a.num("--from", 1)?;
+    if ix.line_count() == 0 {
+        return Ok(());
+    }
+    for (k, l) in ix
+        .read_lines(from, a.num("--limit", 50)?)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .enumerate()
+    {
+        println!("{:>8}  {}", from + k, l);
+    }
+    Ok(())
 }
 
 /// `--all-lines`: every bad-file line of each reported template, for

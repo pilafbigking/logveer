@@ -31,6 +31,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct IndexOptions {
@@ -38,6 +39,9 @@ pub struct IndexOptions {
     pub file_idx: usize,
     /// Max number of continuation lines merged into one entry.
     pub max_lines_per_entry: usize,
+    /// Incremented by the number of input bytes split so far (decompressed
+    /// bytes for compressed inputs); for progress display.
+    pub progress: Option<Arc<AtomicU64>>,
 }
 
 impl Default for IndexOptions {
@@ -45,6 +49,7 @@ impl Default for IndexOptions {
         Self {
             file_idx: 0,
             max_lines_per_entry: 200,
+            progress: None,
         }
     }
 }
@@ -98,14 +103,49 @@ pub fn index_path(
         Kind::Gzip => {
             f.seek(SeekFrom::Start(0))?;
             let bytes = gunzip(std::io::BufReader::new(f))?;
-            index_memory(name, bytes, opts, assigner)
+            index_memory(name, Arc::new(bytes), opts, assigner)
         }
         Kind::Zip => {
             f.seek(SeekFrom::Start(0))?;
             let bytes = unzip_largest_text(std::io::BufReader::new(f))?;
-            index_memory(name, bytes, opts, assigner)
+            index_memory(name, Arc::new(bytes), opts, assigner)
         }
     }
+}
+
+/// A file's bytes when it has to be decompressed (`.gz` / `.zip`), so the
+/// line index and the full index can share one copy; `None` for plain
+/// files, which are streamed from disk instead.
+pub fn load(path: &Path) -> Result<Option<Arc<Vec<u8>>>> {
+    let mut f = File::open(path)?;
+    let mut head = [0u8; 4];
+    let n = read_full(&mut f, &mut head)?;
+    f.seek(SeekFrom::Start(0))?;
+    Ok(match detect_kind(&head[..n]) {
+        Kind::Plain => None,
+        Kind::Gzip => Some(Arc::new(gunzip(std::io::BufReader::new(f))?)),
+        Kind::Zip => Some(Arc::new(unzip_largest_text(std::io::BufReader::new(f))?)),
+    })
+}
+
+/// Decompress in-memory bytes if they are `.gz` / `.zip`.
+pub fn decompress(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    match detect_kind(&bytes[..bytes.len().min(4)]) {
+        Kind::Plain => Ok(bytes),
+        Kind::Gzip => gunzip(bytes.as_slice()),
+        Kind::Zip => unzip_largest_text(std::io::Cursor::new(bytes)),
+    }
+}
+
+/// Index plain (already decompressed) bytes shared with others, e.g. a
+/// [`crate::line_index::LineIndex`]. `name` goes to `meta.path`.
+pub fn index_shared(
+    name: &str,
+    bytes: Arc<Vec<u8>>,
+    opts: &IndexOptions,
+    assigner: &mut dyn TemplateAssigner,
+) -> Result<IndexedLogFile> {
+    index_memory(name.to_owned(), bytes, opts, assigner)
 }
 
 /// Index in-memory bytes (clipboard paste, tests). `name` goes to `meta.path`.
@@ -116,17 +156,17 @@ pub fn index_bytes(
     opts: &IndexOptions,
     assigner: &mut dyn TemplateAssigner,
 ) -> Result<IndexedLogFile> {
-    let bytes = match detect_kind(&bytes[..bytes.len().min(4)]) {
-        Kind::Plain => bytes,
-        Kind::Gzip => gunzip(bytes.as_slice())?,
-        Kind::Zip => unzip_largest_text(std::io::Cursor::new(bytes))?,
-    };
-    index_memory(name.to_owned(), bytes, opts, assigner)
+    index_memory(
+        name.to_owned(),
+        Arc::new(decompress(bytes)?),
+        opts,
+        assigner,
+    )
 }
 
 fn index_memory(
     name: String,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     opts: &IndexOptions,
     assigner: &mut dyn TemplateAssigner,
 ) -> Result<IndexedLogFile> {
@@ -134,19 +174,29 @@ fn index_memory(
     let (size, lines) = pipeline(opts, &mut rec, |sp, emit| {
         sp.prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
         let mut start = 0usize;
+        let mut reported = 0usize;
         for nl in memchr::memchr_iter(b'\n', &bytes) {
             sp.push_line(start as u64, &bytes[start..nl])?;
             start = nl + 1;
             if let Some(b) = sp.take_full() {
                 emit(b);
+                report(&opts.progress, start - reported);
+                reported = start;
             }
         }
         if start < bytes.len() {
             sp.push_line(start as u64, &bytes[start..])?;
         }
+        report(&opts.progress, bytes.len() - reported);
         Ok(bytes.len() as u64)
     })?;
-    Ok(rec.finish(name, size, lines, LogSource::Memory(Arc::new(bytes))))
+    Ok(rec.finish(name, size, lines, LogSource::Memory(bytes)))
+}
+
+fn report(progress: &Option<Arc<AtomicU64>>, bytes: usize) {
+    if let Some(p) = progress {
+        p.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
 }
 
 fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
@@ -171,6 +221,7 @@ fn stream_reader(
 ) -> Result<u64> {
     let mut buf = vec![0u8; CHUNK];
     let mut filled = read_full(r, &mut buf)?;
+    let progress = builder.opts.progress.clone();
     builder.prefixed_mode = detect_prefixed(&buf[..filled.min(SAMPLE_BYTES)]);
     let mut base: u64 = 0; // file offset of buf[0]
     let mut start = 0usize; // first unconsumed byte in buf
@@ -190,6 +241,7 @@ fn stream_reader(
         if eof {
             break;
         }
+        report(&progress, start);
         // Move the partial last line to the front; grow for very long lines.
         if start == 0 {
             buf.resize(buf.len() * 2, 0);
@@ -206,6 +258,7 @@ fn stream_reader(
     if start < filled {
         builder.push_line(base + start as u64, &buf[start..filled])?;
     }
+    report(&progress, filled);
     Ok(base + filled as u64)
 }
 
@@ -269,7 +322,7 @@ fn detect_prefixed(sample: &[u8]) -> bool {
 }
 
 /// Remove the trailing `\r`, strip ANSI sequences and decode lossily.
-fn clean_line<'a>(raw: &'a [u8], scratch: &'a mut Vec<u8>) -> Cow<'a, str> {
+pub(crate) fn clean_line<'a>(raw: &'a [u8], scratch: &'a mut Vec<u8>) -> Cow<'a, str> {
     let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
     let bytes: &[u8] = if memchr::memchr(0x1b, raw).is_some() {
         strip_ansi(raw, scratch);
@@ -884,6 +937,7 @@ mod tests {
         let opts = IndexOptions {
             file_idx: 3,
             max_lines_per_entry: 2,
+            ..Default::default()
         };
         let f = index_bytes("t", text.into_bytes(), &opts, &mut a).unwrap();
         // 6 lines; head + at most 2 continuation lines per entry.

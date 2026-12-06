@@ -10,6 +10,7 @@ pub mod diff_engine;
 pub mod drain;
 pub mod error;
 pub mod indexer;
+pub mod line_index;
 pub mod models;
 pub mod redactor;
 pub mod segment_matcher;

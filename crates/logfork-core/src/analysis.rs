@@ -9,6 +9,7 @@
 use crate::diff_engine::{self, DiffConfig};
 use crate::drain::{Drain, DrainConfig};
 use crate::indexer::{self, IndexOptions};
+use crate::line_index::LineIndex;
 use crate::models::{
     AlignmentAnchor, DiffSummary, EntryRange, IndexedLogFile, LocalDiffResult, RawLineItem,
     SegmentMatch,
@@ -18,7 +19,8 @@ use crate::timestamp;
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Default)]
@@ -86,7 +88,81 @@ pub enum FileRef {
 /// Input for one file: a path on disk or in-memory bytes (clipboard).
 pub enum Input {
     Path(PathBuf),
-    Bytes { name: String, bytes: Vec<u8> },
+    /// Plain, `.gz` or `.zip` bytes.
+    Bytes {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    /// Plain (already decompressed) bytes shared with other readers.
+    Shared {
+        name: String,
+        bytes: Arc<Vec<u8>>,
+    },
+}
+
+impl Input {
+    fn index(
+        self,
+        o: &IndexOptions,
+        assigner: &mut dyn crate::TemplateAssigner,
+    ) -> Result<IndexedLogFile> {
+        match self {
+            Input::Path(p) => indexer::index_path(&p, o, assigner),
+            Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, assigner),
+            Input::Shared { name, bytes } => indexer::index_shared(&name, bytes, o, assigner),
+        }
+    }
+}
+
+/// An analysis whose files can already be shown line by line while the full
+/// index (entries, templates) is built on a background thread; see
+/// [`Analysis::start`].
+pub struct Staged {
+    lines: Vec<LineIndex>,
+    n_good: usize,
+    lines_ms: u64,
+    done: Arc<AtomicU64>,
+    total: u64,
+    worker: std::thread::JoinHandle<Result<Analysis>>,
+}
+
+impl Staged {
+    pub fn n_good(&self) -> usize {
+        self.n_good
+    }
+    /// Raw lines of a file, available at once.
+    pub fn lines(&self, r: FileRef) -> Result<&LineIndex> {
+        match r {
+            FileRef::Good(i) if i < self.n_good => Ok(&self.lines[i]),
+            FileRef::Good(i) => Err(CoreError::InvalidArgument(format!(
+                "good file {i} does not exist ({} given)",
+                self.n_good
+            ))),
+            FileRef::Bad => Ok(&self.lines[self.n_good]),
+        }
+    }
+    /// Time until every file's line index was ready.
+    pub fn lines_ms(&self) -> u64 {
+        self.lines_ms
+    }
+    /// (bytes split into entries so far, total bytes) over all files. With
+    /// a filter this covers the first pass; clustering the kept entries
+    /// follows.
+    pub fn progress(&self) -> (u64, u64) {
+        (
+            self.done.load(Ordering::Relaxed).min(self.total),
+            self.total,
+        )
+    }
+    pub fn is_ready(&self) -> bool {
+        self.worker.is_finished()
+    }
+    /// Block until the full analysis is built.
+    pub fn wait(self) -> Result<Analysis> {
+        self.worker
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    }
 }
 
 pub struct Analysis {
@@ -121,23 +197,13 @@ impl Analysis {
         let inputs = good.into_iter().chain(std::iter::once(bad));
         if opts.filter.is_empty() {
             for (i, input) in inputs.enumerate() {
-                files.push(match input {
-                    Input::Path(p) => indexer::index_path(&p, &opt(i), &mut drain),
-                    Input::Bytes { name, bytes } => {
-                        indexer::index_bytes(&name, bytes, &opt(i), &mut drain)
-                    }
-                }?);
+                files.push(input.index(&opt(i), &mut drain)?);
             }
         } else {
             // Pass 1: split every file into entries (templates not needed).
             let mut fulls = Vec::with_capacity(n_good + 1);
             for (i, input) in inputs.enumerate() {
-                fulls.push(match input {
-                    Input::Path(p) => indexer::index_path(&p, &opt(i), &mut NoTemplates),
-                    Input::Bytes { name, bytes } => {
-                        indexer::index_bytes(&name, bytes, &opt(i), &mut NoTemplates)
-                    }
-                }?);
+                fulls.push(input.index(&opt(i), &mut NoTemplates)?);
             }
             let mut filter = opts.filter.clone();
             if filter.apps.iter().any(|a| a == AUTO_APP) {
@@ -155,7 +221,11 @@ impl Analysis {
             }
             // Pass 2: keep the selected entries, cluster them.
             for (i, full) in fulls.into_iter().enumerate() {
-                let (f, stat) = index_filtered(full, &filter, &opt(i), &mut drain)?;
+                let o = IndexOptions {
+                    progress: None, // the bytes were counted in pass 1
+                    ..opt(i)
+                };
+                let (f, stat) = index_filtered(full, &filter, &o, &mut drain)?;
                 filter_stats.push(stat);
                 files.push(f);
             }
@@ -169,6 +239,80 @@ impl Analysis {
             index_ms: t.elapsed().as_millis() as u64,
             filter_stats,
             guessed_app,
+        })
+    }
+
+    /// Like [`Analysis::open`], but return as soon as every file can be
+    /// shown line by line (one newline scan per file, in parallel), with the
+    /// full analysis continuing on a background thread. The finished
+    /// analysis is the same as `open` would build. `.gz` / `.zip` inputs are
+    /// decompressed once, before both.
+    pub fn start(good: Vec<Input>, bad: Input, opts: &AnalysisOptions) -> Result<Staged> {
+        if good.is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "at least one good baseline is required".into(),
+            ));
+        }
+        let t = Instant::now();
+        let n_good = good.len();
+        let mut srcs = Vec::with_capacity(n_good + 1);
+        for input in good.into_iter().chain(std::iter::once(bad)) {
+            srcs.push(match input {
+                Input::Path(p) => match indexer::load(&p)? {
+                    None => Input::Path(p),
+                    Some(bytes) => Input::Shared {
+                        name: p.display().to_string(),
+                        bytes,
+                    },
+                },
+                Input::Bytes { name, bytes } => Input::Shared {
+                    name,
+                    bytes: Arc::new(indexer::decompress(bytes)?),
+                },
+                shared @ Input::Shared { .. } => shared,
+            });
+        }
+        let copy = |i: &Input| match i {
+            Input::Path(p) => Input::Path(p.clone()),
+            Input::Shared { name, bytes } => Input::Shared {
+                name: name.clone(),
+                bytes: bytes.clone(),
+            },
+            Input::Bytes { .. } => unreachable!("decompressed above"),
+        };
+        let mut background: Vec<Input> = srcs.iter().map(copy).collect();
+        let bad = background.pop().expect("bad input");
+        let done = Arc::new(AtomicU64::new(0));
+        let mut o = opts.clone();
+        o.index.progress = Some(done.clone());
+        let worker = std::thread::Builder::new()
+            .name("logfork-index".into())
+            .spawn(move || Analysis::open(background, bad, &o))?;
+
+        let lines = std::thread::scope(|sc| {
+            let hs: Vec<_> = srcs
+                .iter()
+                .map(|s| {
+                    sc.spawn(move || match s {
+                        Input::Path(p) => LineIndex::from_file(p),
+                        Input::Shared { name, bytes } => {
+                            Ok(LineIndex::from_bytes(name, bytes.clone()))
+                        }
+                        Input::Bytes { .. } => unreachable!("decompressed above"),
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        Ok(Staged {
+            total: lines.iter().map(LineIndex::size_bytes).sum(),
+            lines,
+            n_good,
+            lines_ms: t.elapsed().as_millis() as u64,
+            done,
+            worker,
         })
     }
 
