@@ -1,0 +1,240 @@
+{
+  "scenario": "store",
+  "truth_patterns": [
+    "E LfProbe"
+  ],
+  "whole_device": {
+    "pairs": [
+      {
+        "bad": "bad0.log",
+        "truth_lines": 43,
+        "first_fault": 669,
+        "lines": 1937,
+        "logfork": {
+          "first_line": 3,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 6,
+          "hit1": false,
+          "hit5": false,
+          "hit10": true,
+          "prec10": 0.2,
+          "flagged": 92,
+          "wall_ms": 37,
+          "rss_mb": 12.3
+        },
+        "logjuicer": {
+          "first_line": 7,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 4,
+          "hit1": false,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.3,
+          "flagged": 51,
+          "wall_ms": 110,
+          "rss_mb": 22.4
+        }
+      },
+      {
+        "bad": "bad1.log",
+        "truth_lines": 43,
+        "first_fault": 654,
+        "lines": 2219,
+        "logfork": {
+          "first_line": 654,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.2,
+          "flagged": 102,
+          "wall_ms": 49,
+          "rss_mb": 12.7
+        },
+        "logjuicer": {
+          "first_line": 654,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.3,
+          "flagged": 64,
+          "wall_ms": 117,
+          "rss_mb": 24.8
+        }
+      },
+      {
+        "bad": "bad2.log",
+        "truth_lines": 43,
+        "first_fault": 755,
+        "lines": 1789,
+        "logfork": {
+          "first_line": 598,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 9,
+          "hit1": false,
+          "hit5": false,
+          "hit10": true,
+          "prec10": 0.1,
+          "flagged": 96,
+          "wall_ms": 35,
+          "rss_mb": 12.3
+        },
+        "logjuicer": {
+          "first_line": 598,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 28,
+          "hit1": false,
+          "hit5": false,
+          "hit10": false,
+          "prec10": 0.0,
+          "flagged": 49,
+          "wall_ms": 127,
+          "rss_mb": 22.1
+        }
+      }
+    ],
+    "good_vs_good": [
+      {
+        "bad": "good0.log",
+        "logfork_items": 164,
+        "logjuicer_lines": 146
+      },
+      {
+        "bad": "good1.log",
+        "logfork_items": 57,
+        "logjuicer_lines": 33
+      },
+      {
+        "bad": "good2.log",
+        "logfork_items": 63,
+        "logjuicer_lines": 37
+      }
+    ]
+  },
+  "app_only": {
+    "pairs": [
+      {
+        "bad": "bad0.log",
+        "truth_lines": 43,
+        "first_fault": 62,
+        "lines": 175,
+        "logfork": {
+          "first_line": 669,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.75,
+          "flagged": 4,
+          "wall_ms": 19,
+          "rss_mb": 10.0
+        },
+        "logjuicer": {
+          "first_line": 62,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 1.0,
+          "flagged": 3,
+          "wall_ms": 23,
+          "rss_mb": 14.9
+        }
+      },
+      {
+        "bad": "bad1.log",
+        "truth_lines": 43,
+        "first_fault": 62,
+        "lines": 175,
+        "logfork": {
+          "first_line": 654,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.75,
+          "flagged": 4,
+          "wall_ms": 20,
+          "rss_mb": 10.2
+        },
+        "logjuicer": {
+          "first_line": 62,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 1.0,
+          "flagged": 3,
+          "wall_ms": 33,
+          "rss_mb": 14.8
+        }
+      },
+      {
+        "bad": "bad2.log",
+        "truth_lines": 43,
+        "first_fault": 62,
+        "lines": 159,
+        "logfork": {
+          "first_line": 755,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.375,
+          "flagged": 8,
+          "wall_ms": 18,
+          "rss_mb": 10.2
+        },
+        "logjuicer": {
+          "first_line": 62,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 1.0,
+          "flagged": 3,
+          "wall_ms": 28,
+          "rss_mb": 15.1
+        }
+      }
+    ],
+    "good_vs_good": [
+      {
+        "bad": "good0.log",
+        "logfork_items": 0,
+        "logjuicer_lines": 0
+      },
+      {
+        "bad": "good1.log",
+        "logfork_items": 1,
+        "logjuicer_lines": 0
+      },
+      {
+        "bad": "good2.log",
+        "logfork_items": 6,
+        "logjuicer_lines": 1
+      }
+    ]
+  }
+}

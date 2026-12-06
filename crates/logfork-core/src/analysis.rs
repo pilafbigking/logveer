@@ -470,6 +470,7 @@ pub fn guess_app(files: &[&IndexedLogFile]) -> Result<Option<String>> {
 /// System tags whose entries naming an app are reports about that app.
 const SYSTEM_APP_TAGS: &[&str] = &[
     "ActivityManager",
+    "InputDispatcher",
     "NetdEventListenerService",
     "DropBoxManagerService",
     "lowmemorykiller",

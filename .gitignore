@@ -5,3 +5,6 @@ target/
 .claude/
 __pycache__/
 /dist/
+# local build output and debug signing key of the test app
+/bench/android/probe/out/
+/bench/android/probe/probe.keystore

@@ -10,6 +10,13 @@ Scenarios (--scenario):
   crash    bad runs `am crash` Chrome 6 s after opening (it hits Chrome's GPU
            process, which the browser then restarts)
 
+Test-app scenarios (bench/android/probe, recorded with lf_probe.ps1):
+
+  perm     bad runs have the app's location permission revoked
+  store    bad runs ask for more space than the system can allocate (it refuses;
+           nothing is written)
+  anr      bad runs stall the main thread 15 s while a tap arrives
+
 Phone logs contain other apps' personal data, so they stay outside the
 repository (--data, --bad-data). Only scores go into bench/results/.
 
@@ -67,14 +74,41 @@ SCENARIOS = {
         r"crashed service",
         r"CRASH_DEXOPT",
     ],
+    "perm": [
+        r"E LfProbe",
+        r"permission check result=-1",
+    ],
+    "store": [
+        r"E LfProbe",
+    ],
+    "anr": [
+        r"is not responding",
+        r"unresponsive",
+        r"Canceling events for",
+        r"ANR in",
+        r"anr : ",
+        r"Input dispatching timed out",
+        r"dropping inconsistent event",
+        r"Completed ANR",
+        r"E ActivityManager",
+        # the system dumps the stuck app's stacks for the ANR report
+        r"Signal Catcher",
+        r"Wrote stack traces",
+        r"libdebuggerd_client",
+        r"kDebuggerdJavaBacktrace",
+        r"tombstone",
+        r"processing MotionEvent",
+        r"took \d{4,}ms",
+    ],
 }
+APP = {"perm": "dev.logfork.probe", "store": "dev.logfork.probe", "anr": "dev.logfork.probe"}
 TRUTH_RE = None
 
 
 START = re.compile(r"Start proc (\d+):([\w.]+)")
 
 
-SYSTEM_APP_TAGS = {"ActivityManager", "NetdEventListenerService", "DropBoxManagerService", "lowmemorykiller", "lmkd"}
+SYSTEM_APP_TAGS = {"ActivityManager", "InputDispatcher", "NetdEventListenerService", "DropBoxManagerService", "lowmemorykiller", "lmkd"}
 
 
 def app_only(path, app, out):
@@ -130,11 +164,12 @@ def main():
     ap.add_argument("--bad-data", default=None, help="folder with bad*.log, default --data")
     ap.add_argument("--scenario", choices=sorted(SCENARIOS), default="offline")
     ap.add_argument("--logjuicer", default=None)
-    ap.add_argument("--app", default="com.android.chrome")
+    ap.add_argument("--app", default=None, help="default: com.android.chrome, or the test app")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     global TRUTH_RE
     TRUTH_RE = re.compile("|".join(SCENARIOS[a.scenario]))
+    a.app = a.app or APP.get(a.scenario, "com.android.chrome")
     if not os.path.exists(LOGFORK):
         sys.exit("build first: cargo build --release -p logfork-cli")
     logs = lambda d, pre: [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.startswith(pre) and f.endswith(".log")]

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LogFork test app for paired phone logs (permission denied, storage full, ANR).
+     No launcher icon: started with `am start -n dev.logfork.probe/.Main`. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.logfork.probe">
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <application android:label="LogFork probe" android:allowBackup="false">
+        <activity android:name=".Main" android:exported="true" />
+    </application>
+</manifest>
