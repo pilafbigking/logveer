@@ -5,6 +5,7 @@
 //! own branch; public signatures declared here are the contract between them.
 //! Change a signature only together with every caller, and say so in the report.
 
+pub mod activation;
 pub mod analysis;
 pub mod diff_engine;
 pub mod drain;

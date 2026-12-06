@@ -189,6 +189,7 @@ impl Server {
                 filter,
                 ..AnalysisOptions::default()
             };
+            crate::licensing::gate(&good, &bad)?;
             let a = Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())?;
             self.cached = Some((key, a));
         }

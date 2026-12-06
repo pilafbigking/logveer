@@ -17,9 +17,9 @@ regex.workspace = true
 flate2.workspace = true
 zip.workspace = true
 ed25519-dalek.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # Integration tests in tests/ use the testutil helpers.
 logfork-core = { path = ".", features = ["testutil"] }
 tempfile.workspace = true
-sha2.workspace = true
