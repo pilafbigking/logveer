@@ -17,7 +17,7 @@ const USAGE: &str = "\
 logfork — compare a bad log against good baselines
 
 USAGE:
-  logfork diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json]
+  logfork diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json [--all-lines]]
   logfork export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
   logfork segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logfork lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
@@ -153,6 +153,38 @@ fn open(a: &Args) -> Result<Analysis, String> {
     Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())
 }
 
+/// `--all-lines`: every bad-file line of each reported template, for
+/// line-level scoring. Multi-line entries (stack traces) contribute all their
+/// lines when the file is unfiltered; filtered files keep only first lines,
+/// since the next kept entry may be far away.
+fn add_all_bad_lines(an: &Analysis, v: &mut serde_json::Value) {
+    let bad = an.bad();
+    let whole = an.filter_stats().is_empty();
+    let n = bad.entry_raw_line_no.len();
+    let Some(items) = v["items"].as_array_mut() else {
+        return;
+    };
+    for it in items {
+        let Some(t) = it["template_id"].as_u64() else {
+            continue;
+        };
+        let mut lines = Vec::new();
+        for &e in bad.template_index.get(&(t as u32)).into_iter().flatten() {
+            let e = e as usize;
+            let first = bad.entry_raw_line_no[e] as usize;
+            let end = if !whole {
+                first
+            } else if e + 1 < n {
+                bad.entry_raw_line_no[e + 1] as usize - 1
+            } else {
+                bad.meta.total_raw_lines.max(first)
+            };
+            lines.extend(first..=end);
+        }
+        it["bad_lines"] = serde_json::json!(lines);
+    }
+}
+
 fn print_json(v: &serde_json::Value) -> Result<(), String> {
     println!(
         "{}",
@@ -215,7 +247,11 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
     let s = an.diff(&cfg);
     let mut sc = Scrub(None);
     if a.flag("--json") {
-        return print_json(&report::diff_report(&an, &s, top, &mut sc));
+        let mut v = report::diff_report(&an, &s, top, &mut sc);
+        if a.flag("--all-lines") {
+            add_all_bad_lines(&an, &mut v);
+        }
+        return print_json(&v);
     }
 
     let bad = an.bad();
