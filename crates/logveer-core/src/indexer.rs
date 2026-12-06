@@ -54,8 +54,10 @@ impl Default for IndexOptions {
     }
 }
 
-/// Read buffer for plain files.
-const CHUNK: usize = 4 << 20;
+/// Read buffer / chunk size for plain files.
+const CHUNK: usize = 512 << 10;
+/// Inputs at or below this byte length run inline on the calling thread.
+const PARALLEL_THRESHOLD: usize = 512 << 10;
 /// Bytes inspected to decide whether the file is "prefixed".
 const SAMPLE_BYTES: usize = 1 << 20;
 /// Max lines inspected for that decision.
@@ -95,9 +97,18 @@ pub fn index_path(
     match detect_kind(&head[..n]) {
         Kind::Plain => {
             f.seek(SeekFrom::Start(0))?;
+            let mut buf = vec![0u8; CHUNK.max(SAMPLE_BYTES)];
+            let filled = read_full(&mut f, &mut buf)?;
+            let eof = filled < buf.len();
+            if eof && filled <= PARALLEL_THRESHOLD {
+                let mut rec = Recorder::new(opts, assigner);
+                let (size, lines) = index_slice_sequential(opts, &mut rec, &buf[..filled])?;
+                return Ok(rec.finish(name, size, lines, LogSource::File(path.to_path_buf())));
+            }
+            let prefixed_mode = detect_prefixed(&buf[..filled.min(SAMPLE_BYTES)]);
             let mut rec = Recorder::new(opts, assigner);
             let (size, lines) =
-                pipeline(opts, &mut rec, |sp, emit| stream_reader(&mut f, sp, emit))?;
+                index_file_parallel(opts, &mut rec, f, buf, filled, eof, prefixed_mode)?;
             Ok(rec.finish(name, size, lines, LogSource::File(path.to_path_buf())))
         }
         Kind::Gzip => {
@@ -171,26 +182,42 @@ fn index_memory(
     assigner: &mut dyn TemplateAssigner,
 ) -> Result<IndexedLogFile> {
     let mut rec = Recorder::new(opts, assigner);
-    let (size, lines) = pipeline(opts, &mut rec, |sp, emit| {
-        sp.prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
-        let mut start = 0usize;
-        let mut reported = 0usize;
-        for nl in memchr::memchr_iter(b'\n', &bytes) {
-            sp.push_line(start as u64, &bytes[start..nl])?;
-            start = nl + 1;
-            if let Some(b) = sp.take_full() {
-                emit(b);
-                report(&opts.progress, start - reported);
-                reported = start;
-            }
-        }
-        if start < bytes.len() {
-            sp.push_line(start as u64, &bytes[start..])?;
-        }
-        report(&opts.progress, bytes.len() - reported);
-        Ok(bytes.len() as u64)
-    })?;
+    let (size, lines) = if bytes.len() <= PARALLEL_THRESHOLD {
+        index_slice_sequential(opts, &mut rec, &bytes)?
+    } else {
+        let prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
+        index_memory_parallel(opts, &mut rec, &bytes, prefixed_mode, CHUNK)?
+    };
     Ok(rec.finish(name, size, lines, LogSource::Memory(bytes)))
+}
+
+fn index_slice_sequential(
+    opts: &IndexOptions,
+    rec: &mut Recorder<'_>,
+    bytes: &[u8],
+) -> Result<(u64, usize)> {
+    let mut sp = Splitter::new(opts);
+    sp.prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
+    let mut start = 0usize;
+    let mut reported = 0usize;
+    for nl in memchr::memchr_iter(b'\n', bytes) {
+        sp.push_line(start as u64, &bytes[start..nl])?;
+        start = nl + 1;
+        if let Some(b) = sp.take_full() {
+            rec.consume(&b, None, 0);
+            report(&opts.progress, start - reported);
+            reported = start;
+        }
+    }
+    if start < bytes.len() {
+        sp.push_line(start as u64, &bytes[start..])?;
+    }
+    let last = sp.finish();
+    if !last.items.is_empty() {
+        rec.consume(&last, None, 0);
+    }
+    report(&opts.progress, bytes.len() - reported);
+    Ok((bytes.len() as u64, sp.total_raw_lines))
 }
 
 fn report(progress: &Option<Arc<AtomicU64>>, bytes: usize) {
@@ -210,56 +237,6 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
         }
     }
     Ok(filled)
-}
-
-/// Feed every line of `r` to the splitter using a reusable chunk buffer,
-/// handing on full batches. Returns the total number of bytes read.
-fn stream_reader(
-    r: &mut impl Read,
-    builder: &mut Splitter<'_>,
-    emit: &mut dyn FnMut(Batch),
-) -> Result<u64> {
-    let mut buf = vec![0u8; CHUNK];
-    let mut filled = read_full(r, &mut buf)?;
-    let progress = builder.opts.progress.clone();
-    builder.prefixed_mode = detect_prefixed(&buf[..filled.min(SAMPLE_BYTES)]);
-    let mut base: u64 = 0; // file offset of buf[0]
-    let mut start = 0usize; // first unconsumed byte in buf
-    let mut eof = filled < buf.len();
-    loop {
-        // `nl` is relative to the slice start, which must stay fixed while
-        // `start` advances line by line.
-        let slice_start = start;
-        for nl in memchr::memchr_iter(b'\n', &buf[slice_start..filled]) {
-            let end = slice_start + nl;
-            builder.push_line(base + start as u64, &buf[start..end])?;
-            start = end + 1;
-            if let Some(b) = builder.take_full() {
-                emit(b);
-            }
-        }
-        if eof {
-            break;
-        }
-        report(&progress, start);
-        // Move the partial last line to the front; grow for very long lines.
-        if start == 0 {
-            buf.resize(buf.len() * 2, 0);
-        } else {
-            buf.copy_within(start..filled, 0);
-            base += start as u64;
-            filled -= start;
-            start = 0;
-        }
-        let n = read_full(r, &mut buf[filled..])?;
-        eof = filled + n < buf.len();
-        filled += n;
-    }
-    if start < filled {
-        builder.push_line(base + start as u64, &buf[start..filled])?;
-    }
-    report(&progress, filled);
-    Ok(base + filled as u64)
 }
 
 fn gunzip(r: impl Read) -> Result<Vec<u8>> {
@@ -392,17 +369,8 @@ fn message_part<'a>(text: &'a str, p: &ParsedPrefix) -> &'a str {
     &text[p.message_start..]
 }
 
-/// Lines in, entries out: merges continuation lines into entries and hands
-/// them on in batches. Runs on its own thread for plain files so reading
-/// and parsing overlap with template assignment (`Recorder`).
-struct Splitter<'a> {
-    opts: &'a IndexOptions,
-    prefixed_mode: bool,
-    total_raw_lines: usize,
-    batch: Batch,
-
-    // Entry being built.
-    active: bool,
+/// In-progress multi-line entry state inside [`Splitter`].
+struct ActiveEntry {
     start: u64,
     end: u64,
     line_no: usize,
@@ -414,7 +382,16 @@ struct Splitter<'a> {
     has_prefix: bool,
     in_traceback: bool,
     msg: String,
+}
 
+/// Lines in, entries out: merges continuation lines into entries and hands
+/// them on in batches.
+struct Splitter<'a> {
+    opts: &'a IndexOptions,
+    prefixed_mode: bool,
+    total_raw_lines: usize,
+    batch: Batch,
+    active: Option<ActiveEntry>,
     scratch: Vec<u8>,
 }
 
@@ -433,8 +410,23 @@ struct Item {
     msg: (usize, usize),
 }
 
-/// Entries per batch handed from the splitter thread to the recorder.
+/// Entries per batch when running single-threaded inline.
 const BATCH_ENTRIES: usize = 4096;
+
+/// True iff `Splitter::merges` is unconditionally `false` regardless of the
+/// preceding entry's state.
+fn guaranteed_fresh_entry(text: &str, p: &ParsedPrefix, prefixed_mode: bool) -> bool {
+    if p.has_prefix() {
+        !is_continuation_line(text, p)
+    } else {
+        !prefixed_mode && !is_continuation_line(text, p) && !looks_like_exception_summary(text)
+    }
+}
+
+fn traceback_start(t: &str) -> bool {
+    t.trim_start()
+        .starts_with("Traceback (most recent call last)")
+}
 
 impl<'a> Splitter<'a> {
     fn new(opts: &'a IndexOptions) -> Self {
@@ -443,18 +435,7 @@ impl<'a> Splitter<'a> {
             prefixed_mode: false,
             total_raw_lines: 0,
             batch: Batch::default(),
-            active: false,
-            start: 0,
-            end: 0,
-            line_no: 0,
-            lines: 0,
-            ts: None,
-            module: None,
-            pid: None,
-            tid: None,
-            has_prefix: false,
-            in_traceback: false,
-            msg: String::new(),
+            active: None,
             scratch: Vec::new(),
         }
     }
@@ -462,89 +443,109 @@ impl<'a> Splitter<'a> {
     /// `raw` excludes the `\n`; `offset` is its position in the source.
     fn push_line(&mut self, offset: u64, raw: &[u8]) -> Result<()> {
         self.total_raw_lines += 1;
+        let line_no = self.total_raw_lines;
         let content_len = raw.strip_suffix(b"\r").unwrap_or(raw).len() as u64;
         let mut scratch = std::mem::take(&mut self.scratch);
         let text = clean_line(raw, &mut scratch);
         let p = parse_line_prefix(&text);
-        let traceback_start = |t: &str| {
-            t.trim_start()
-                .starts_with("Traceback (most recent call last)")
-        };
-
-        if self.active && self.lines <= self.opts.max_lines_per_entry && self.merges(&text, &p) {
-            let body = message_part(&text, &p);
-            if self.in_traceback && !p.has_prefix() && !body.starts_with([' ', '\t']) {
-                // The exception summary ends the traceback.
-                self.in_traceback = !looks_like_exception_summary(body);
-            }
-            if traceback_start(body) {
-                self.in_traceback = true;
-            }
-            self.msg.push('\n');
-            self.msg.push_str(body);
-            self.end = offset + content_len;
-            self.lines += 1;
-        } else {
-            self.flush()?;
-            let body = message_part(&text, &p);
-            self.active = true;
-            self.start = offset;
-            self.end = offset + content_len;
-            self.line_no = self.total_raw_lines;
-            self.lines = 1;
-            self.ts = p.ts_ms;
-            self.has_prefix = p.has_prefix();
-            self.pid = p.pid;
-            self.tid = p.tid;
-            self.module = p.module;
-            self.in_traceback = traceback_start(body);
-            self.msg.clear();
-            self.msg.push_str(body);
-        }
+        let res = self.push_parsed_line(offset, content_len, line_no, &text, p);
         drop(text);
         self.scratch = scratch;
+        res
+    }
+
+    fn push_parsed_line(
+        &mut self,
+        offset: u64,
+        content_len: u64,
+        line_no: usize,
+        text: &str,
+        p: ParsedPrefix,
+    ) -> Result<()> {
+        if let Some(cur) = self.active.as_mut()
+            && cur.lines <= self.opts.max_lines_per_entry
+            && Self::merges(self.prefixed_mode, cur, text, &p)
+        {
+            let body = message_part(text, &p);
+            if cur.in_traceback && !p.has_prefix() && !body.starts_with([' ', '\t']) {
+                // The exception summary ends the traceback.
+                cur.in_traceback = !looks_like_exception_summary(body);
+            }
+            if traceback_start(body) {
+                cur.in_traceback = true;
+            }
+            cur.msg.push('\n');
+            cur.msg.push_str(body);
+            cur.end = offset + content_len;
+            cur.lines += 1;
+        } else {
+            self.flush()?;
+            let has_prefix = p.has_prefix();
+            let body = message_part(text, &p);
+            self.active = Some(ActiveEntry {
+                start: offset,
+                end: offset + content_len,
+                line_no,
+                lines: 1,
+                ts: p.ts_ms,
+                module: p.module,
+                pid: p.pid,
+                tid: p.tid,
+                has_prefix,
+                in_traceback: traceback_start(body),
+                msg: body.to_owned(),
+            });
+        }
         Ok(())
     }
 
-    fn merges(&self, text: &str, p: &ParsedPrefix) -> bool {
+    fn merges(prefixed_mode: bool, cur: &ActiveEntry, text: &str, p: &ParsedPrefix) -> bool {
         if p.has_prefix() {
             // e.g. logcat frames: each carries a header; same process/thread only.
             let same = |a: Option<u32>, b: Option<u32>| a.is_none() || b.is_none() || a == b;
-            return is_continuation_line(text, p) && same(p.pid, self.pid) && same(p.tid, self.tid);
+            return is_continuation_line(text, p) && same(p.pid, cur.pid) && same(p.tid, cur.tid);
         }
         is_continuation_line(text, p)
-            || (self.prefixed_mode && self.has_prefix)
-            || (self.in_traceback && looks_like_exception_summary(text))
+            || (prefixed_mode && cur.has_prefix)
+            || (cur.in_traceback && looks_like_exception_summary(text))
     }
 
     fn flush(&mut self) -> Result<()> {
-        if !self.active {
+        let Some(cur) = self.active.take() else {
             return Ok(());
-        }
-        self.active = false;
-        let len = u32::try_from(self.end - self.start).map_err(|_| {
-            CoreError::Unsupported(format!("entry at byte {} is longer than 4 GiB", self.start))
+        };
+        let len = u32::try_from(cur.end - cur.start).map_err(|_| {
+            CoreError::Unsupported(format!("entry at byte {} is longer than 4 GiB", cur.start))
         })?;
-        self.emit((self.start, len));
+        self.emit(cur, len);
         Ok(())
     }
 
-    fn emit(&mut self, offset: (u64, u32)) {
+    fn emit(&mut self, mut cur: ActiveEntry, len: u32) {
         let b = &mut self.batch;
-        let module = self.module.take().map(|m| {
+        let module = cur.module.take().map(|m| {
             let s = b.text.len();
             b.text.push_str(&m);
             (s, b.text.len())
         });
         let s = b.text.len();
-        b.text.push_str(&self.msg);
+        b.text.push_str(&cur.msg);
         b.items.push(Item {
-            offset,
-            line_no: self.line_no,
-            ts: self.ts,
+            offset: (cur.start, len),
+            line_no: cur.line_no,
+            ts: cur.ts,
             module,
             msg: (s, b.text.len()),
         });
+    }
+
+    fn take_active(&mut self) -> Option<ActiveEntry> {
+        self.active.take()
+    }
+
+    fn restore_active(&mut self, entry: ActiveEntry) {
+        debug_assert!(self.active.is_none());
+        self.active = Some(entry);
     }
 
     /// A full batch, if one is ready.
@@ -556,9 +557,9 @@ impl<'a> Splitter<'a> {
     fn finish(&mut self) -> Batch {
         // flush() only fails on oversized entries, which push_line already
         // surfaced for every earlier entry; the last one is checked here too.
-        if self.active && self.flush().is_err() {
-            // Keep the index consistent: record the entry clipped to u32::MAX.
-            self.emit((self.start, u32::MAX));
+        if let Some(cur) = self.active.take() {
+            let len = u32::try_from(cur.end - cur.start).unwrap_or(u32::MAX);
+            self.emit(cur, len);
         }
         std::mem::take(&mut self.batch)
     }
@@ -594,7 +595,7 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    fn consume(&mut self, b: &Batch, prep: Option<&PreparedBatch>) {
+    fn consume(&mut self, b: &Batch, prep: Option<&PreparedBatch>, line_no_offset: usize) {
         for (i, it) in b.items.iter().enumerate() {
             let t = match (prep, self.assigner.as_drain()) {
                 (Some(p), Some(d)) => d.commit(self.file_idx, p, i),
@@ -604,7 +605,8 @@ impl<'a> Recorder<'a> {
             };
             let idx = entry_u32(self.entry_offsets.len());
             self.entry_offsets.push(it.offset);
-            self.entry_raw_line_no.push(entry_u32(it.line_no));
+            self.entry_raw_line_no
+                .push(entry_u32(it.line_no + line_no_offset));
             self.entry_timestamps.push(it.ts);
             self.entry_templates.push(t);
             self.entry_modules
@@ -663,75 +665,327 @@ impl<'a> Recorder<'a> {
     }
 }
 
-/// Run `feed` (which pushes every line into a splitter) on its own thread
-/// while the calling thread assigns templates in file order. With a Drain,
-/// worker threads prepare each batch's messages in between. The result is
-/// the same as doing everything on one thread. Returns `feed`'s value
-/// (bytes read) and the raw line count.
-fn pipeline<F>(opts: &IndexOptions, rec: &mut Recorder<'_>, feed: F) -> Result<(u64, usize)>
-where
-    F: FnOnce(&mut Splitter<'_>, &mut dyn FnMut(Batch)) -> Result<u64> + Send,
-{
-    type Done = (usize, Batch, Option<PreparedBatch>);
-    let depth = rec.assigner.as_drain().map(|d| d.config.depth);
-    let workers = match depth {
-        Some(_) => std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .saturating_sub(2)
-            .clamp(1, 6),
-        None => 0,
+enum RawChunkBytes {
+    Owned(Vec<u8>),
+    Shared(Arc<Vec<u8>>, usize, usize),
+}
+
+impl RawChunkBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            RawChunkBytes::Owned(v) => v,
+            RawChunkBytes::Shared(arc, s, e) => &arc[*s..*e],
+        }
+    }
+}
+
+struct RawChunk {
+    seq: usize,
+    base_offset: u64,
+    bytes: RawChunkBytes,
+}
+
+struct PreParsedLine {
+    offset: u64,
+    content_len: u64,
+    rel_line: usize,
+    text: String,
+    prefix: ParsedPrefix,
+}
+
+struct ParsedChunk {
+    seq: usize,
+    raw_bytes: usize,
+    raw_lines: usize,
+    head_lines: Vec<PreParsedLine>,
+    batch: Batch,
+    prepared: Option<PreparedBatch>,
+    tail: Option<ActiveEntry>,
+}
+
+/// Parse one line-aligned raw chunk on a worker thread.
+///
+/// Any leading lines before the first guaranteed-fresh entry (on `seq > 0`) are
+/// cleaned & prefix-parsed into `head_lines` so the calling-thread stitcher can
+/// merge them sequentially with the previous chunk's `tail`. All complete
+/// middle entries are merged and Drain-prepared in parallel.
+fn parse_chunk(
+    chunk: RawChunk,
+    opts: &IndexOptions,
+    prefixed_mode: bool,
+    drain_depth: Option<usize>,
+) -> Result<ParsedChunk> {
+    let slice = chunk.bytes.as_slice();
+    let mut sp = Splitter::new(opts);
+    sp.prefixed_mode = prefixed_mode;
+    let mut scratch = Vec::new();
+    let mut head_lines = Vec::new();
+    let mut started_local = chunk.seq == 0;
+    let mut rel_line = 0usize;
+    let mut start = 0usize;
+
+    let mut handle_line = |line_start: usize, raw: &[u8]| -> Result<()> {
+        let content_len = raw.strip_suffix(b"\r").unwrap_or(raw).len() as u64;
+        let offset = chunk.base_offset + line_start as u64;
+        let text = clean_line(raw, &mut scratch);
+        let p = parse_line_prefix(&text);
+        if !started_local && !guaranteed_fresh_entry(&text, &p, prefixed_mode) {
+            head_lines.push(PreParsedLine {
+                offset,
+                content_len,
+                rel_line,
+                text: text.into_owned(),
+                prefix: p,
+            });
+        } else {
+            started_local = true;
+            sp.push_parsed_line(offset, content_len, rel_line, &text, p)?;
+        }
+        rel_line += 1;
+        Ok(())
     };
+
+    for nl in memchr::memchr_iter(b'\n', slice) {
+        handle_line(start, &slice[start..nl])?;
+        start = nl + 1;
+    }
+    if start < slice.len() {
+        handle_line(start, &slice[start..])?;
+    }
+
+    let tail = sp.take_active();
+    let batch = std::mem::take(&mut sp.batch);
+    let prepared = drain_depth.map(|depth| {
+        let mut p = PreparedBatch::default();
+        for it in &batch.items {
+            p.push(depth, &batch.text[it.msg.0..it.msg.1]);
+        }
+        p
+    });
+
+    Ok(ParsedChunk {
+        seq: chunk.seq,
+        raw_bytes: slice.len(),
+        raw_lines: rel_line,
+        head_lines,
+        batch,
+        prepared,
+        tail,
+    })
+}
+
+fn run_parallel_chunks<F>(
+    opts: &IndexOptions,
+    rec: &mut Recorder<'_>,
+    prefixed_mode: bool,
+    produce: F,
+) -> Result<(u64, usize)>
+where
+    F: FnOnce(&mut dyn FnMut(RawChunk) -> bool) -> Result<u64> + Send,
+{
+    let depth = rec.assigner.as_drain().map(|d| d.config.depth);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .saturating_sub(2)
+        .clamp(1, 6);
+
     std::thread::scope(|sc| {
-        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<Done>(workers * 2 + 4);
-        let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<(usize, Batch)>(workers * 2 + 2);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<Result<ParsedChunk>>(workers + 2);
+        let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<RawChunk>(workers);
         let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
+
         for _ in 0..workers {
-            let (done_tx, work_rx, depth) = (done_tx.clone(), work_rx.clone(), depth.unwrap_or(0));
+            let (done_tx, work_rx) = (done_tx.clone(), work_rx.clone());
             sc.spawn(move || {
                 loop {
-                    // Hold the lock only while taking a job.
                     let job = work_rx.lock().map_or(None, |r| r.recv().ok());
-                    let Some((seq, batch)) = job else { break };
-                    let mut p = PreparedBatch::default();
-                    for it in &batch.items {
-                        p.push(depth, &batch.text[it.msg.0..it.msg.1]);
-                    }
-                    if done_tx.send((seq, batch, Some(p))).is_err() {
+                    let Some(chunk) = job else { break };
+                    let res = parse_chunk(chunk, opts, prefixed_mode, depth);
+                    if done_tx.send(res).is_err() {
                         break;
                     }
                 }
             });
         }
-        let to_workers = workers > 0;
-        let direct_tx = done_tx;
-        let h = sc.spawn(move || {
-            let mut sp = Splitter::new(opts);
-            let mut seq = 0usize;
-            // A send only fails if the recorder side went away (panicked).
-            let mut send = |b: Batch| {
-                if to_workers {
-                    let _ = work_tx.send((seq, b));
-                } else {
-                    let _ = direct_tx.send((seq, b, None));
-                }
-                seq += 1;
-            };
-            let size = feed(&mut sp, &mut send)?;
-            send(sp.finish());
-            Ok::<_, CoreError>((size, sp.total_raw_lines))
+        drop(done_tx);
+
+        let reader = sc.spawn(move || {
+            let mut send = |c: RawChunk| work_tx.send(c).is_ok();
+            produce(&mut send)
         });
-        // Batches can come back out of order from the workers.
-        let mut pending = std::collections::BTreeMap::new();
+
+        let mut stitch = Splitter::new(opts);
+        stitch.prefixed_mode = prefixed_mode;
+        let mut base_line_no = 0usize;
+        let mut pending: std::collections::BTreeMap<usize, ParsedChunk> =
+            std::collections::BTreeMap::new();
         let mut next = 0usize;
-        for (seq, b, p) in done_rx {
-            pending.insert(seq, (b, p));
-            while let Some((b, p)) = pending.remove(&next) {
-                rec.consume(&b, p.as_ref());
-                next += 1;
+        let mut first_err: Option<CoreError> = None;
+
+        for item in done_rx {
+            match item {
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Ok(chunk) => {
+                    pending.insert(chunk.seq, chunk);
+                    while let Some(c) = pending.remove(&next) {
+                        next += 1;
+                        if first_err.is_some() {
+                            continue;
+                        }
+                        for hl in c.head_lines {
+                            if let Err(e) = stitch.push_parsed_line(
+                                hl.offset,
+                                hl.content_len,
+                                base_line_no + hl.rel_line + 1,
+                                &hl.text,
+                                hl.prefix,
+                            ) {
+                                first_err = Some(e);
+                                break;
+                            }
+                        }
+                        if first_err.is_some() {
+                            continue;
+                        }
+                        if let Some(mut tail) = c.tail {
+                            if let Err(e) = stitch.flush() {
+                                first_err = Some(e);
+                                continue;
+                            }
+                            if !stitch.batch.items.is_empty() {
+                                rec.consume(&stitch.batch, None, 0);
+                                stitch.batch = Batch::default();
+                            }
+                            if !c.batch.items.is_empty() {
+                                rec.consume(&c.batch, c.prepared.as_ref(), base_line_no + 1);
+                            }
+                            tail.line_no += base_line_no + 1;
+                            stitch.restore_active(tail);
+                        } else if !stitch.batch.items.is_empty() {
+                            rec.consume(&stitch.batch, None, 0);
+                            stitch.batch = Batch::default();
+                        }
+                        base_line_no += c.raw_lines;
+                        report(&opts.progress, c.raw_bytes);
+                    }
+                }
             }
         }
-        h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+
+        let total_bytes = reader
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        let last = stitch.finish();
+        if !last.items.is_empty() {
+            rec.consume(&last, None, 0);
+        }
+        Ok((total_bytes, base_line_no))
     })
+}
+
+fn index_file_parallel(
+    opts: &IndexOptions,
+    rec: &mut Recorder<'_>,
+    mut f: File,
+    mut buf: Vec<u8>,
+    mut filled: usize,
+    mut eof: bool,
+    prefixed_mode: bool,
+) -> Result<(u64, usize)> {
+    run_parallel_chunks(opts, rec, prefixed_mode, |emit| {
+        let mut seq = 0usize;
+        let mut base: u64 = 0;
+        loop {
+            if eof {
+                if filled > 0 {
+                    let tail = buf[..filled].to_vec();
+                    let _ = emit(RawChunk {
+                        seq,
+                        base_offset: base,
+                        bytes: RawChunkBytes::Owned(tail),
+                    });
+                    base += filled as u64;
+                }
+                break;
+            }
+            if let Some(last_nl) = memchr::memrchr(b'\n', &buf[..filled]) {
+                let split = last_nl + 1;
+                let chunk = buf[..split].to_vec();
+                if !emit(RawChunk {
+                    seq,
+                    base_offset: base,
+                    bytes: RawChunkBytes::Owned(chunk),
+                }) {
+                    break;
+                }
+                seq += 1;
+                buf.copy_within(split..filled, 0);
+                base += split as u64;
+                filled -= split;
+            } else {
+                buf.resize(buf.len() * 2, 0);
+            }
+            let n = read_full(&mut f, &mut buf[filled..])?;
+            eof = filled + n < buf.len();
+            filled += n;
+        }
+        Ok(base)
+    })
+}
+
+fn index_memory_parallel(
+    opts: &IndexOptions,
+    rec: &mut Recorder<'_>,
+    bytes: &Arc<Vec<u8>>,
+    prefixed_mode: bool,
+    chunk_size: usize,
+) -> Result<(u64, usize)> {
+    let total = bytes.len();
+    run_parallel_chunks(opts, rec, prefixed_mode, |emit| {
+        let mut seq = 0usize;
+        let mut start = 0usize;
+        while start < total {
+            let target = (start + chunk_size).min(total);
+            let end = if target == total {
+                total
+            } else if let Some(nl) = memchr::memchr(b'\n', &bytes[target..]) {
+                target + nl + 1
+            } else {
+                total
+            };
+            if !emit(RawChunk {
+                seq,
+                base_offset: start as u64,
+                bytes: RawChunkBytes::Shared(Arc::clone(bytes), start, end),
+            }) {
+                break;
+            }
+            seq += 1;
+            start = end;
+        }
+        Ok(total as u64)
+    })
+}
+
+#[cfg(test)]
+fn index_bytes_with_chunk_size(
+    name: &str,
+    bytes: Arc<Vec<u8>>,
+    opts: &IndexOptions,
+    assigner: &mut dyn TemplateAssigner,
+    chunk_size: usize,
+) -> Result<IndexedLogFile> {
+    let mut rec = Recorder::new(opts, assigner);
+    let prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
+    let (size, lines) = index_memory_parallel(opts, &mut rec, &bytes, prefixed_mode, chunk_size)?;
+    Ok(rec.finish(name.to_owned(), size, lines, LogSource::Memory(bytes)))
 }
 
 /// Template ids below this are indexed densely while building.
@@ -986,5 +1240,115 @@ mod tests {
         ));
         assert!(!detect_prefixed(b"a\nb\nc\nd\n2024-12-05 10:00:00 x\n"));
         assert!(!detect_prefixed(b""));
+    }
+
+    fn assert_indexes_identical(a: &IndexedLogFile, b: &IndexedLogFile) {
+        assert_eq!(a.meta.size_bytes, b.meta.size_bytes);
+        assert_eq!(a.meta.total_entries, b.meta.total_entries);
+        assert_eq!(a.meta.total_raw_lines, b.meta.total_raw_lines);
+        assert_eq!(a.meta.start_timestamp_ms, b.meta.start_timestamp_ms);
+        assert_eq!(a.meta.end_timestamp_ms, b.meta.end_timestamp_ms);
+        assert_eq!(a.entry_offsets, b.entry_offsets);
+        assert_eq!(a.entry_raw_line_no, b.entry_raw_line_no);
+        let ta: Vec<_> = a.entry_timestamps.iter().collect();
+        let tb: Vec<_> = b.entry_timestamps.iter().collect();
+        assert_eq!(ta, tb);
+        assert_eq!(a.entry_templates, b.entry_templates);
+        let ma: Vec<_> = a.entry_modules.iter().collect();
+        let mb: Vec<_> = b.entry_modules.iter().collect();
+        assert_eq!(ma, mb);
+        assert_eq!(a.template_index, b.template_index);
+    }
+
+    fn index_seq_test(
+        bytes: &[u8],
+        opts: &IndexOptions,
+        assigner: &mut dyn TemplateAssigner,
+    ) -> IndexedLogFile {
+        let mut rec = Recorder::new(opts, assigner);
+        let (size, lines) = index_slice_sequential(opts, &mut rec, bytes).unwrap();
+        rec.finish(
+            "t".into(),
+            size,
+            lines,
+            LogSource::Memory(Arc::new(bytes.to_vec())),
+        )
+    }
+
+    #[test]
+    fn parallel_chunking_matches_sequential_exact_and_drain() {
+        // Adversarial mix: logcat same/different PIDs, Java & Python tracebacks,
+        // unprefixed continuation blocks in prefixed mode, CRLF, ANSI, invalid
+        // UTF-8, long single line, and no trailing newline.
+        let mut mixed = Vec::new();
+        for round in 0..8 {
+            mixed.extend_from_slice(
+                format!(
+                    "\x1b[32m12-05 10:00:0{round}.100  10  10 E Runtime: java.lang.IllegalStateException: round {round}\r\n\
+                     12-05 10:00:0{round}.100  10  10 E Runtime: \tat a.B.c(B.java:1)\r\n\
+                     12-05 10:00:0{round}.100  20  20 E Other: \tat x.Y.z(Y.java:2)\r\n\
+                     12-05 10:00:0{round}.200  10  10 I Foo: ok cafe\n\
+                     unprefixed continuation line A\n\
+                     unprefixed continuation line B\n"
+                )
+                .as_bytes(),
+            );
+            mixed.extend_from_slice(b"12-05 10:00:00.300  10  10 I Raw: caf\xe9 \xff\xfe\n");
+        }
+        mixed.extend_from_slice(b"12-05 10:00:09.000  10  10 I Long: ");
+        mixed.extend_from_slice(&vec![b'z'; 600]);
+        mixed.extend_from_slice(b"\n12-05 10:00:09.500  10  10 I Tail: no_newline_at_eof");
+
+        let unprefixed_py = b"header line 1\n\
+            Traceback (most recent call last):\n\
+              File \"a.py\", line 10, in <module>\n\
+                run()\n\
+              File \"b.py\", line 20, in run\n\
+                fail()\n\
+            ValueError: something broke\n\
+            normal line after\n\
+              indented continuation\n\
+            final line\n"
+            .repeat(6);
+
+        for data in [mixed, unprefixed_py] {
+            let shared = Arc::new(data);
+            for max_lines in [200, 2] {
+                let opts = IndexOptions {
+                    file_idx: 1,
+                    max_lines_per_entry: max_lines,
+                    progress: None,
+                };
+                for chunk_size in [37usize, 128, 512, 4096] {
+                    let mut seq_exact = ExactAssigner::default();
+                    let mut par_exact = ExactAssigner::default();
+                    let a = index_seq_test(&shared, &opts, &mut seq_exact);
+                    let b = index_bytes_with_chunk_size(
+                        "t",
+                        Arc::clone(&shared),
+                        &opts,
+                        &mut par_exact,
+                        chunk_size,
+                    )
+                    .unwrap();
+                    assert_indexes_identical(&a, &b);
+
+                    let mut seq_drain =
+                        crate::drain::Drain::new(crate::drain::DrainConfig::default());
+                    let mut par_drain =
+                        crate::drain::Drain::new(crate::drain::DrainConfig::default());
+                    let da = index_seq_test(&shared, &opts, &mut seq_drain);
+                    let db = index_bytes_with_chunk_size(
+                        "t",
+                        Arc::clone(&shared),
+                        &opts,
+                        &mut par_drain,
+                        chunk_size,
+                    )
+                    .unwrap();
+                    assert_indexes_identical(&da, &db);
+                }
+            }
+        }
     }
 }
