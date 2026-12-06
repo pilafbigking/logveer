@@ -22,7 +22,9 @@ for r in $(seq 1 "$RUNS"); do
   done
   end=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
   took=$(grep -o 'Indexing done, took [^,]*' "$log" 2>/dev/null | tail -1)
-  pkill -f "$KLOGG -m -n -l" 2>/dev/null
+  # Stop klogg itself (not /usr/bin/time, whose command line also names it),
+  # so time still prints the memory figures.
+  pkill -TERM -x klogg 2>/dev/null
   wait 2>/dev/null
   rss=$(awk '/maximum resident set size/ {printf "%.0f MB", $1/1048576}' "$out")
   foot=$(awk '/peak memory footprint/ {printf "%.0f MB", $1/1048576}' "$out")
