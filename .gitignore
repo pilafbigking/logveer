@@ -4,3 +4,4 @@ target/
 *.log.tmp
 .claude/
 __pycache__/
+/dist/

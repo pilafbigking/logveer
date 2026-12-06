@@ -1,5 +1,6 @@
 //! `logfork` command line and local MCP server (SPEC.md §4).
 
+mod html;
 mod mcp;
 mod report;
 
@@ -17,6 +18,7 @@ logfork — compare a bad log against good baselines
 
 USAGE:
   logfork diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json]
+  logfork export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
   logfork segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logfork lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
   logfork redact [FILE|-] [--map]
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
         Some("diff") => cmd_diff(&args[1..]),
+        Some("export") => cmd_export(&args[1..]),
         Some("segments") => cmd_segments(&args[1..]),
         Some("lines") => cmd_lines(&args[1..]),
         Some("redact") => cmd_redact(&args[1..]),
@@ -158,9 +161,7 @@ fn print_json(v: &serde_json::Value) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_diff(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args)?;
-    let top = a.num("--top", 20)?;
+fn diff_config(a: &Args) -> Result<DiffConfig, String> {
     let mut cfg = DiffConfig::default();
     if let Some(m) = a.one("--mute") {
         cfg.muted_templates = m
@@ -173,6 +174,43 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
             })
             .collect::<Result<_, _>>()?;
     }
+    Ok(cfg)
+}
+
+/// HTML report; redacted unless `--no-redact`, since reports get shared.
+fn cmd_export(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let out = PathBuf::from(a.req("--html")?);
+    let cfg = diff_config(&a)?;
+    let an = open(&a)?;
+    let s = an.diff(&cfg);
+    let mut sc = if a.flag("--no-redact") {
+        Scrub(None)
+    } else {
+        Scrub(Some(
+            Redactor::new(RedactorConfig::default()).map_err(|e| e.to_string())?,
+        ))
+    };
+    let html = html::render(&an, &s, a.num("--top", 30)?, &mut sc)?;
+    std::fs::write(&out, &html).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!(
+        "wrote {} ({} KB, {} differences{})",
+        out.display(),
+        html.len().div_ceil(1024),
+        s.items.len(),
+        if sc.0.is_some() {
+            ", redacted"
+        } else {
+            ", NOT redacted"
+        }
+    );
+    Ok(())
+}
+
+fn cmd_diff(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let top = a.num("--top", 20)?;
+    let cfg = diff_config(&a)?;
     let an = open(&a)?;
     let s = an.diff(&cfg);
     let mut sc = Scrub(None);

@@ -387,3 +387,52 @@ fn mcp_filter() {
     let (err, msg) = m.tool("diff_logs", args);
     assert!(err && msg.contains("filter"), "{msg}");
 }
+
+#[test]
+fn export_html_report() {
+    let (d, truth) = sample();
+    let out = d.join("report.html");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "export".to_owned(),
+            "--good".into(),
+            p(&d, "good0.log"),
+            "--good".into(),
+            p(&d, "good1.log"),
+            "--bad".into(),
+            p(&d, "bad.log"),
+            "--html".into(),
+            out.to_str().unwrap().to_owned(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        let o = Command::new(BIN).args(&args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            std::fs::read_to_string(&out).unwrap(),
+        )
+    };
+    let (msg, html) = run(&[]);
+    assert!(msg.contains("redacted"), "{msg}");
+    assert!(html.starts_with("<!DOCTYPE html>") && html.trim_end().ends_with("</html>"));
+    assert!(
+        !html.contains("<script"),
+        "no scripts in a shareable report"
+    );
+    let line = truth["bad.log"]["error_line"].as_u64().unwrap();
+    assert!(
+        html.contains(&format!("bad line {line}")),
+        "first divergence"
+    );
+    assert!(html.contains("tls handshake failed"));
+    assert!(html.contains("closest region"), "good-side context");
+    assert!(html.contains("Slower steps"));
+    // Log text is escaped: no raw tags from the log survive.
+    assert!(!html.contains("<*>"), "patterns must be HTML-escaped");
+    assert!(html.contains("&lt;*&gt;"));
+
+    let (msg, html) = run(&["--no-redact", "--top", "1"]);
+    assert!(msg.contains("NOT redacted"), "{msg}");
+    assert!(html.contains("Not redacted"));
+    assert!(html.contains("top 1 shown"));
+}
