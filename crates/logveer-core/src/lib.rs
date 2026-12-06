@@ -15,6 +15,7 @@ pub mod license;
 pub mod line_index;
 pub mod models;
 pub mod redactor;
+pub mod scenarios;
 pub mod segment_matcher;
 pub mod synth;
 pub mod timestamp;
