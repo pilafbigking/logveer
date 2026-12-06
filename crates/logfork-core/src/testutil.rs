@@ -30,7 +30,7 @@ pub fn mock_file(
         bytes.push(b'\n');
         entry_raw_line_no.push(i + 1);
         entry_timestamps.push(*ts);
-        entry_modules.push(module.map(str::to_owned));
+        entry_modules.push(module.map(std::sync::Arc::<str>::from));
         let t = assigner.assign(file_idx, msg);
         entry_templates.push(t);
         template_index.entry(t).or_default().push(i);

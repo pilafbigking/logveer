@@ -329,7 +329,9 @@ struct Builder<'a> {
     entry_raw_line_no: Vec<usize>,
     entry_timestamps: Vec<Option<i64>>,
     entry_templates: Vec<u32>,
-    entry_modules: Vec<Option<String>>,
+    entry_modules: Vec<Option<Arc<str>>>,
+    /// Distinct tags seen so far: one allocation per tag, not per entry.
+    tags: std::collections::HashSet<Arc<str>>,
     template_index: HashMap<u32, Vec<usize>>,
     total_raw_lines: usize,
 
@@ -340,7 +342,7 @@ struct Builder<'a> {
     line_no: usize,
     lines: usize,
     ts: Option<i64>,
-    module: Option<String>,
+    module: Option<Arc<str>>,
     pid: Option<u32>,
     tid: Option<u32>,
     has_prefix: bool,
@@ -361,6 +363,7 @@ impl<'a> Builder<'a> {
             entry_timestamps: Vec::new(),
             entry_templates: Vec::new(),
             entry_modules: Vec::new(),
+            tags: Default::default(),
             template_index: HashMap::new(),
             total_raw_lines: 0,
             active: false,
@@ -413,7 +416,7 @@ impl<'a> Builder<'a> {
             self.line_no = self.total_raw_lines;
             self.lines = 1;
             self.ts = p.ts_ms;
-            self.module = p.module.clone();
+            self.module = p.module.as_deref().map(|m| self.intern(m));
             self.pid = p.pid;
             self.tid = p.tid;
             self.has_prefix = p.has_prefix();
@@ -454,6 +457,15 @@ impl<'a> Builder<'a> {
         self.entry_modules.push(self.module.take());
         self.template_index.entry(t).or_default().push(idx);
         Ok(())
+    }
+
+    fn intern(&mut self, tag: &str) -> Arc<str> {
+        if let Some(t) = self.tags.get(tag) {
+            return t.clone();
+        }
+        let t: Arc<str> = Arc::from(tag);
+        self.tags.insert(t.clone());
+        t
     }
 
     fn finish(mut self, path: String, size_bytes: u64, source: LogSource) -> IndexedLogFile {

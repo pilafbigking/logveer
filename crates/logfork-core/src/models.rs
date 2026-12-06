@@ -39,7 +39,8 @@ pub struct IndexedLogFile {
     pub entry_raw_line_no: Vec<usize>,
     pub entry_timestamps: Vec<Option<i64>>,
     pub entry_templates: Vec<u32>,
-    pub entry_modules: Vec<Option<String>>,
+    /// Tag / module per entry; equal tags share one allocation.
+    pub entry_modules: Vec<Option<Arc<str>>>,
     /// template id -> entry indices in ascending order.
     pub template_index: HashMap<u32, Vec<usize>>,
 }

@@ -164,7 +164,7 @@ fn perf_index_200mb_logcat() {
         + f.entry_raw_line_no.len() * 8
         + f.entry_timestamps.len() * 16
         + f.entry_templates.len() * 4
-        + f.entry_modules.len() * 24;
+        + f.entry_modules.len() * 16;
     println!(
         "size={:.1} MB entries={} index={:.2?} ({:.0} MB/s) index_vectors~{:.0} MB",
         size as f64 / 1048576.0,
