@@ -40,6 +40,13 @@ pub struct EntryFilter {
     /// App / process names, e.g. `com.android.chrome`. Their pids are found
     /// per file from Android `Start proc <pid>:<name>` lines, so each run's
     /// own pids are used; sub-processes (`<name>:sandboxed_process0`) count.
+    /// System reports about the app from other processes are kept too: the
+    /// system logs what happened to the app (its DNS lookups failing, its
+    /// process dying or being killed) from `system_server` or `lmkd`. That
+    /// is an entry naming the app as a whole word whose tag is in
+    /// `SYSTEM_APP_TAGS` or whose level is error / fatal. Window and surface
+    /// state dumps also name the app but differ every run, so other tags at
+    /// lower levels are left out.
     /// `"auto"` picks the app with [`guess_app`].
     #[serde(default)]
     pub apps: Vec<String>,
@@ -460,6 +467,45 @@ pub fn guess_app(files: &[&IndexedLogFile]) -> Result<Option<String>> {
     })
 }
 
+/// System tags whose entries naming an app are reports about that app.
+const SYSTEM_APP_TAGS: &[&str] = &[
+    "ActivityManager",
+    "NetdEventListenerService",
+    "DropBoxManagerService",
+    "lowmemorykiller",
+    "lmkd",
+];
+
+/// The entry could be a report about some app from another process: a
+/// system tag in `SYSTEM_APP_TAGS`, or error / fatal level (logcat
+/// `threadtime` `... E Tag:` or `brief` `E/Tag(pid):`).
+fn about_app(first: &str, p: &timestamp::ParsedPrefix) -> bool {
+    if p.module
+        .as_deref()
+        .is_some_and(|m| SYSTEM_APP_TAGS.contains(&m))
+    {
+        return true;
+    }
+    let head = first.get(..p.message_start).unwrap_or(first);
+    head.split_whitespace()
+        .any(|w| matches!(w, "E" | "F") || w.starts_with("E/") || w.starts_with("F/"))
+}
+
+/// `text` contains `app` as a whole word: not inside a longer name such as
+/// `com.android.chromecast` or `org.com.android.chrome`. A following `:`,
+/// `/`, `)` or `.` is fine (`app:proc`, `app/.Activity`, `app.Class`).
+fn names_app(text: &str, app: &str) -> bool {
+    if app.is_empty() {
+        return false;
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(app).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + app.len()..].chars().next();
+        !before.is_some_and(|c| word(c) || c == '.') && !after.is_some_and(word)
+    })
+}
+
 fn index_filtered(
     full: IndexedLogFile,
     filter: &EntryFilter,
@@ -499,11 +545,13 @@ fn index_filtered(
     let mut kept = 0;
     for (i, t) in texts.iter().enumerate() {
         let first = t.split('\n').next().unwrap_or("");
-        let p = timestamp::parse_line_prefix(first.trim_start_matches('\u{feff}'));
+        let first = first.trim_start_matches('\u{feff}');
+        let p = timestamp::parse_line_prefix(first);
         let keep = p.pid.is_some_and(|x| pids.binary_search(&x).is_ok())
             || p.module
                 .as_deref()
-                .is_some_and(|m| filter.tags.iter().any(|g| g == m));
+                .is_some_and(|m| filter.tags.iter().any(|g| g == m))
+            || (about_app(first, &p) && filter.apps.iter().any(|a| names_app(t, a)));
         if !keep {
             continue;
         }
@@ -527,4 +575,55 @@ fn index_filtered(
         pids,
     };
     Ok((f, stat))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{about_app, names_app};
+    use crate::timestamp::parse_line_prefix;
+
+    fn about(line: &str) -> bool {
+        about_app(line, &parse_line_prefix(line))
+    }
+
+    #[test]
+    fn system_reports_about_an_app() {
+        assert!(about(
+            "12-06 12:38:36.332  3022  3973 I ActivityManager: Process x (pid 1) has died"
+        ));
+        assert!(about(
+            "12-06 12:36:40.299  3022  4841 D NetdEventListenerService: DNS Requested by 334"
+        ));
+        assert!(about(
+            "12-06 12:38:35.945 16330 16330 E SomeTag: failed for x"
+        ));
+        assert!(about("E/SomeTag( 1234): failed for x"));
+        assert!(!about(
+            "12-06 12:38:29.974  3022  3100 V WindowManager: Sent Transition E x"
+        ));
+        assert!(!about("12-06 12:38:29.974  3022  3100 I WindowManager: x"));
+    }
+
+    #[test]
+    fn app_named_as_whole_word() {
+        let a = "com.android.chrome";
+        assert!(names_app(
+            "DNS Requested by 334, 10326(com.android.chrome), 7(NODATA)",
+            a
+        ));
+        assert!(names_app(
+            "Process com.android.chrome:privileged_process0 (pid 1) has died",
+            a
+        ));
+        assert!(names_app(
+            "cmp=com.android.chrome/com.google.android.apps.chrome.Main",
+            a
+        ));
+        assert!(names_app("crash : com.android.chrome,10326", a));
+        assert!(names_app("com.android.chrome", a));
+        assert!(!names_app("Start proc 1:com.android.chromecast/u0a1", a));
+        assert!(!names_app("pkg=org.com.android.chrome", a));
+        assert!(!names_app("nothing here", a));
+        assert!(!names_app("anything", ""));
+    }
 }

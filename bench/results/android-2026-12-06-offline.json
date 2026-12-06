@@ -1,0 +1,184 @@
+{
+  "scenario": "offline",
+  "truth_patterns": [
+    "Failed to read DnsConfig",
+    "cr_OfflineIndicator: setConnectionState connectionState=1",
+    "ERR_INTERNET_DISCONNECTED",
+    "OfflinePageAutoFetch",
+    "Error posting from syncer",
+    "connect failed",
+    "cgi trace error",
+    "finding property \"net\\.dns",
+    "DNS resultType : 3"
+  ],
+  "whole_device": {
+    "pairs": [
+      {
+        "bad": "bad0.log",
+        "truth_lines": 16,
+        "first_fault": 849,
+        "lines": 3541,
+        "logfork": {
+          "first_line": 4,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 3,
+          "hit1": false,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.4,
+          "flagged": 219,
+          "wall_ms": 269,
+          "rss_mb": 14.9
+        },
+        "logjuicer": {
+          "first_line": 3,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 41,
+          "hit1": false,
+          "hit5": false,
+          "hit10": false,
+          "prec10": 0.0,
+          "flagged": 136,
+          "wall_ms": 212,
+          "rss_mb": 26.4
+        }
+      },
+      {
+        "bad": "bad1.log",
+        "truth_lines": 16,
+        "first_fault": 931,
+        "lines": 3517,
+        "logfork": {
+          "first_line": 2,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 30,
+          "hit1": false,
+          "hit5": false,
+          "hit10": false,
+          "prec10": 0.0,
+          "flagged": 183,
+          "wall_ms": 57,
+          "rss_mb": 15.0
+        },
+        "logjuicer": {
+          "first_line": 2,
+          "first_is_fault": false,
+          "first_near": false,
+          "first_fault_rank": 52,
+          "hit1": false,
+          "hit5": false,
+          "hit10": false,
+          "prec10": 0.0,
+          "flagged": 113,
+          "wall_ms": 207,
+          "rss_mb": 26.2
+        }
+      }
+    ],
+    "good_vs_good": [
+      {
+        "bad": "good0.log",
+        "logfork_items": 415,
+        "logjuicer_lines": 572
+      },
+      {
+        "bad": "good1.log",
+        "logfork_items": 55,
+        "logjuicer_lines": 18
+      },
+      {
+        "bad": "good2.log",
+        "logfork_items": 151,
+        "logjuicer_lines": 153
+      }
+    ]
+  },
+  "app_only": {
+    "pairs": [
+      {
+        "bad": "bad0.log",
+        "truth_lines": 10,
+        "first_fault": 145,
+        "lines": 530,
+        "logfork": {
+          "first_line": 1077,
+          "first_is_fault": true,
+          "first_near": false,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.3,
+          "flagged": 15,
+          "wall_ms": 27,
+          "rss_mb": 12.4
+        },
+        "logjuicer": {
+          "first_line": 145,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.6,
+          "flagged": 5,
+          "wall_ms": 37,
+          "rss_mb": 16.6
+        }
+      },
+      {
+        "bad": "bad1.log",
+        "truth_lines": 9,
+        "first_fault": 145,
+        "lines": 532,
+        "logfork": {
+          "first_line": 1113,
+          "first_is_fault": true,
+          "first_near": false,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.4,
+          "flagged": 19,
+          "wall_ms": 30,
+          "rss_mb": 13.0
+        },
+        "logjuicer": {
+          "first_line": 145,
+          "first_is_fault": true,
+          "first_near": true,
+          "first_fault_rank": 1,
+          "hit1": true,
+          "hit5": true,
+          "hit10": true,
+          "prec10": 0.5,
+          "flagged": 8,
+          "wall_ms": 36,
+          "rss_mb": 16.6
+        }
+      }
+    ],
+    "good_vs_good": [
+      {
+        "bad": "good0.log",
+        "logfork_items": 4,
+        "logjuicer_lines": 5
+      },
+      {
+        "bad": "good1.log",
+        "logfork_items": 2,
+        "logjuicer_lines": 0
+      },
+      {
+        "bad": "good2.log",
+        "logfork_items": 1,
+        "logjuicer_lines": 0
+      }
+    ]
+  }
+}

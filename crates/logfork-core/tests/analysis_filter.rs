@@ -88,7 +88,9 @@ fn app_filter_keeps_each_runs_own_pids_and_original_lines() {
     assert_eq!(st.len(), 4);
     assert_eq!(st[0].pids, vec![2000, 2001]);
     assert_eq!(st[3].pids, vec![3000, 3001]);
-    assert_eq!(st[3].kept_entries, 61); // 30 + 30 steps + 1 error (with its stack line)
+    // 2 system `Start proc` lines naming the app + 30 + 30 steps + 1 error
+    // (with its stack line)
+    assert_eq!(st[3].kept_entries, 63);
     let s = a.diff(&DiffConfig::default());
     assert_eq!(
         s.items.len(),

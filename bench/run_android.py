@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 """Paired real logs: the same Android operation recorded as success and failure.
 
-Scenario (recorded with bench/android/lf_run.ps1 over adb): force-stop Chrome,
-clear logcat, open a Wikipedia URL in Chrome, wait 15 s, dump
-`logcat -v threadtime`. "good" runs have the network on; "bad" runs have
-Wi-Fi and mobile data switched off 5 s before the clear.
+Recorded with bench/android/lf_run.ps1 over adb: force-stop Chrome, clear
+logcat, open a Wikipedia URL in Chrome, wait 15 s, dump `logcat -v threadtime`.
+Scenarios (--scenario):
+
+  offline  bad runs have Wi-Fi and mobile data switched off 5 s before the clear
+  dns      bad runs open a host under .invalid, which can never resolve
+  crash    bad runs `am crash` Chrome 6 s after opening (it hits Chrome's GPU
+           process, which the browser then restarts)
 
 Phone logs contain other apps' personal data, so they stay outside the
-repository (--data). Only scores go into bench/results/ (no log text).
+repository (--data, --bad-data). Only scores go into bench/results/.
 
-Line-level truth is regex based (TRUTH below): every line matching one of the
-patterns is a symptom of being offline. Each pattern was checked to occur in
+Line-level truth is regex based (SCENARIOS below): every line matching one of
+the patterns is a symptom of the failure. Each pattern was checked to occur in
 no good run. The first truth line is the "first fault".
 
     python3 -I bench/run_android.py --data ../logfork-data/android \
         --logjuicer /path/to/logjuicer --out bench/results/android-<date>.json
+    python3 -I bench/run_android.py --scenario crash \
+        --data ../logfork-data/android-goods2 --bad-data ../logfork-data/android-crash
 """
 
 import argparse
@@ -27,35 +33,72 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_loghub import LOGFORK, run_logfork, run_logjuicer  # noqa: E402
 
-TRUTH = [
-    # Chrome / Cronet itself
-    r"Failed to read DnsConfig",
-    r"cr_OfflineIndicator: setConnectionState connectionState=1",
-    r"ERR_INTERNET_DISCONNECTED",
-    r"OfflinePageAutoFetch",
-    r"Error posting from syncer",
-    # other apps and the system noticing the same outage
-    r"connect failed",
-    r"cgi trace error",
-    r'finding property "net\.dns',
-    r"DNS resultType : 3",
-]
-TRUTH_RE = re.compile("|".join(TRUTH))
+SCENARIOS = {
+    "offline": [
+        # Chrome / Cronet itself
+        r"Failed to read DnsConfig",
+        r"cr_OfflineIndicator: setConnectionState connectionState=1",
+        r"ERR_INTERNET_DISCONNECTED",
+        r"OfflinePageAutoFetch",
+        r"Error posting from syncer",
+        # other apps and the system noticing the same outage
+        r"connect failed",
+        r"cgi trace error",
+        r'finding property "net\.dns',
+        r"DNS resultType : 3",
+    ],
+    "dns": [
+        # Chrome logs nothing about it in its own processes; only the system's
+        # DNS listener (system_server) records the failed lookups.
+        r"\(com\.android\.chrome\), 7\(NODATA\)",
+    ],
+    "crash": [
+        r"AndroidRuntime",
+        r"java_exception_reporter",
+        r"chromium: \tat ",
+        r"Fatal signal",
+        r"libsigchain",
+        r"GPU process",
+        r"GPU state invalid",
+        r"LogcatCrashExtractor|Minidump|MDUpload",
+        # system side
+        r"ActivityManager: crash :",
+        r"com\.android\.chrome:privileged_process\d+ \(pid \d+\) has died",
+        r"crashed service",
+        r"CRASH_DEXOPT",
+    ],
+}
+TRUTH_RE = None
 
 
 START = re.compile(r"Start proc (\d+):([\w.]+)")
 
 
+SYSTEM_APP_TAGS = {"ActivityManager", "NetdEventListenerService", "DropBoxManagerService", "lowmemorykiller", "lmkd"}
+
+
 def app_only(path, app, out):
-    """Keep only lines from `app`'s processes, like `adb logcat --pid`."""
+    """Same rule as LogFork's --app: lines from `app`'s processes, plus system
+    reports naming `app` (a tag in SYSTEM_APP_TAGS, or level E / F)."""
     lines = open(path, encoding="utf-8", errors="replace").read().splitlines(keepends=True)
     pids = {m.group(1) for line in lines for m in [START.search(line)] if m and m.group(2) == app}
+    named = re.compile(r"(?<![\w.])" + re.escape(app) + r"(?!\w)")
+
+    def keep(line):
+        w = line.split()
+        if len(w) > 2 and w[2] in pids:
+            return True
+        about = len(w) > 5 and (w[4] in ("E", "F") or w[5].rstrip(":") in SYSTEM_APP_TAGS)
+        return about and named.search(line) is not None
+
     with open(out, "w", encoding="utf-8") as f:
-        f.writelines(line for line in lines if len(line.split()) > 2 and line.split()[2] in pids)
+        f.writelines(line for line in lines if keep(line))
     return out
 
 
 def truth_lines(path):
+    if TRUTH_RE is None:
+        raise RuntimeError("scenario not set")
     with open(path, encoding="utf-8", errors="replace") as f:
         return {i + 1 for i, line in enumerate(f) if TRUTH_RE.search(line)}
 
@@ -83,21 +126,25 @@ def score(res, truth):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--data", required=True, help="folder with good*.log (and bad*.log)")
+    ap.add_argument("--bad-data", default=None, help="folder with bad*.log, default --data")
+    ap.add_argument("--scenario", choices=sorted(SCENARIOS), default="offline")
     ap.add_argument("--logjuicer", default=None)
     ap.add_argument("--app", default="com.android.chrome")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
+    global TRUTH_RE
+    TRUTH_RE = re.compile("|".join(SCENARIOS[a.scenario]))
     if not os.path.exists(LOGFORK):
         sys.exit("build first: cargo build --release -p logfork-cli")
-    names = sorted(f[:-4] for f in os.listdir(a.data) if f.endswith(".log"))
-    goods = [os.path.join(a.data, n + ".log") for n in names if n.startswith("good")]
-    bads = [os.path.join(a.data, n + ".log") for n in names if n.startswith("bad")]
+    logs = lambda d, pre: [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.startswith(pre) and f.endswith(".log")]
+    goods = logs(a.data, "good")
+    bads = logs(a.bad_data or a.data, "bad")
     for g in goods:
         if truth_lines(g):
             sys.exit(f"truth pattern occurs in a good run: {g}")
 
-    out = {"truth_patterns": TRUTH}
+    out = {"scenario": a.scenario, "truth_patterns": SCENARIOS[a.scenario]}
     with tempfile.TemporaryDirectory() as tmp:
         out["whole_device"] = compare(goods, bads, a.logjuicer, tmp)
         sub = os.path.join(tmp, "app")
@@ -126,7 +173,7 @@ def compare(goods, bads, lj, tmp, lf=None):
     rows, fps = [], []
     for b, lb in zip(bads, lf_bads):
         t = truth_lines(b)
-        row = {"bad": os.path.basename(b), "truth_lines": len(t), "first_fault": min(t)}
+        row = {"bad": os.path.basename(b), "truth_lines": len(t), "first_fault": min(t) if t else None}
         row["lines"] = sum(1 for _ in open(b, "rb"))
         row["logfork"] = score(run_logfork(lf_goods, lb, extra), truth_lines(lb))
         if lj:
