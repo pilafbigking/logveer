@@ -1,11 +1,11 @@
-//! Runs the real `logfork` binary: CLI subcommands and the MCP server.
+//! Runs the real `logveer` binary: CLI subcommands and the MCP server.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const BIN: &str = env!("CARGO_BIN_EXE_logfork");
+const BIN: &str = env!("CARGO_BIN_EXE_logveer");
 
 fn sample() -> (PathBuf, Value) {
     let dir = tempfile::tempdir().unwrap().keep();
@@ -193,7 +193,7 @@ fn mcp_end_to_end() {
     let (d, truth) = sample();
     let mut m = Mcp::start();
     let init = m.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}));
-    assert_eq!(init["result"]["serverInfo"]["name"], "logfork");
+    assert_eq!(init["result"]["serverInfo"]["name"], "logveer");
     m.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let tools = m.call("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"]

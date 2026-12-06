@@ -1,10 +1,10 @@
 //! Indexer integration tests: input containers and encodings.
 
-use logfork_core::indexer::{
+use logveer_core::indexer::{
     IndexOptions, index_bytes, index_path, read_entry_message, read_entry_text,
 };
-use logfork_core::models::{IndexedLogFile, LogSource};
-use logfork_core::testutil::ExactAssigner;
+use logveer_core::models::{IndexedLogFile, LogSource};
+use logveer_core::testutil::ExactAssigner;
 use std::io::Write;
 use std::time::Instant;
 
@@ -117,7 +117,7 @@ fn clipboard_bytes_match_file() {
     check_sample(&g);
 }
 
-/// 200 MB logcat-style file. `cargo test --release -p logfork-core --test
+/// 200 MB logcat-style file. `cargo test --release -p logveer-core --test
 /// indexer_inputs -- --ignored --nocapture`
 #[test]
 #[ignore]

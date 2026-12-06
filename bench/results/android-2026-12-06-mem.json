@@ -3,12 +3,12 @@
   "truth_patterns": [
     "OutOfMemory",
     "E AndroidRuntime",
-    "dev\\.logfork\\.probe \\(pid \\d+\\) has died",
+    "dev\\.logveer\\.probe \\(pid \\d+\\) has died",
     "Clamp target GC heap|Alloc concurrent|WaitForGcToComplete|Waiting for a blocking GC",
-    "crash : dev\\.logfork",
-    "Force finishing activity dev\\.logfork",
+    "crash : dev\\.logveer",
+    "Force finishing activity dev\\.logveer",
     "Channel is unrecoverably broken|Consumer closed input channel",
-    "AppError : uid=\\d+, pkg=dev\\.logfork"
+    "AppError : uid=\\d+, pkg=dev\\.logveer"
   ],
   "whole_device": {
     "pairs": [
@@ -17,7 +17,7 @@
         "truth_lines": 37,
         "first_fault": 1269,
         "lines": 2948,
-        "logfork": {
+        "logveer": {
           "first_line": 4,
           "first_is_fault": false,
           "first_near": false,
@@ -49,7 +49,7 @@
         "truth_lines": 35,
         "first_fault": 1352,
         "lines": 3473,
-        "logfork": {
+        "logveer": {
           "first_line": 5,
           "first_is_fault": false,
           "first_near": false,
@@ -81,7 +81,7 @@
         "truth_lines": 37,
         "first_fault": 1375,
         "lines": 3447,
-        "logfork": {
+        "logveer": {
           "first_line": 2,
           "first_is_fault": false,
           "first_near": false,
@@ -112,17 +112,17 @@
     "good_vs_good": [
       {
         "bad": "good0.log",
-        "logfork_items": 56,
+        "logveer_items": 56,
         "logjuicer_lines": 15
       },
       {
         "bad": "good1.log",
-        "logfork_items": 66,
+        "logveer_items": 66,
         "logjuicer_lines": 43
       },
       {
         "bad": "good2.log",
-        "logfork_items": 64,
+        "logveer_items": 64,
         "logjuicer_lines": 46
       }
     ]
@@ -134,7 +134,7 @@
         "truth_lines": 35,
         "first_fault": 177,
         "lines": 218,
-        "logfork": {
+        "logveer": {
           "first_line": 1269,
           "first_is_fault": true,
           "first_near": true,
@@ -166,7 +166,7 @@
         "truth_lines": 32,
         "first_fault": 177,
         "lines": 229,
-        "logfork": {
+        "logveer": {
           "first_line": 776,
           "first_is_fault": false,
           "first_near": false,
@@ -198,7 +198,7 @@
         "truth_lines": 35,
         "first_fault": 177,
         "lines": 218,
-        "logfork": {
+        "logveer": {
           "first_line": 1375,
           "first_is_fault": true,
           "first_near": true,
@@ -229,17 +229,17 @@
     "good_vs_good": [
       {
         "bad": "good0.log",
-        "logfork_items": 0,
+        "logveer_items": 0,
         "logjuicer_lines": 0
       },
       {
         "bad": "good1.log",
-        "logfork_items": 0,
+        "logveer_items": 0,
         "logjuicer_lines": 0
       },
       {
         "bad": "good2.log",
-        "logfork_items": 0,
+        "logveer_items": 0,
         "logjuicer_lines": 0
       }
     ]

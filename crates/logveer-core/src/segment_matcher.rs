@@ -991,7 +991,7 @@ mod tests {
         assert_eq!(rel_time_ms(&f, 3, Some(&oob), false), Some(150));
     }
 
-    /// `cargo test --release -p logfork-core -- --ignored --nocapture perf_`
+    /// `cargo test --release -p logveer-core -- --ignored --nocapture perf_`
     #[test]
     #[ignore]
     fn perf_find_similar_3m_entries() {

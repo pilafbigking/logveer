@@ -1,11 +1,11 @@
-//! Self-contained HTML report (`logfork export --html`): one file, no
+//! Self-contained HTML report (`logveer export --html`): one file, no
 //! scripts, no external assets, readable offline and attachable to a ticket.
 //! All log text passes through the same [`Scrub`] as the JSON views, so one
 //! redactor keeps placeholders consistent across the whole report.
 
 use crate::report::{Scrub, file_label, truncate};
-use logfork_core::analysis::{Analysis, FileRef};
-use logfork_core::models::{DiffCategory, DiffSummary, RawLineItem};
+use logveer_core::analysis::{Analysis, FileRef};
+use logveer_core::models::{DiffCategory, DiffSummary, RawLineItem};
 use std::fmt::Write;
 
 /// Lines of context shown before / after a point of interest.
@@ -94,7 +94,7 @@ pub fn render(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) -> Resu
     // Files and filter.
     let _ = write!(
         h,
-        "<header><h1>LogFork report</h1><p class=\"sub\">logfork {} · {} good run(s) vs 1 bad run · {} templates · {} ms{}</p></header>",
+        "<header><h1>Logveer report</h1><p class=\"sub\">logveer {} · {} good run(s) vs 1 bad run · {} templates · {} ms{}</p></header>",
         env!("CARGO_PKG_VERSION"),
         a.n_good(),
         s.total_templates,
@@ -283,7 +283,7 @@ pub fn render(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) -> Resu
 const HEAD: &str = r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LogFork report</title>
+<title>Logveer report</title>
 <style>
 :root{--bg:#fff;--fg:#1d1f23;--mut:#6a6f78;--line:#e3e5e8;--hit:#fff3c4;--code:#f6f7f9;
 --bad:#c62828;--missing:#b26a00;--spike:#d84315;--drop:#1565c0;--drift:#6a1b9a}

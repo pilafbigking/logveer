@@ -1,11 +1,11 @@
 //! `Analysis::start`: lines readable at once, and the finished analysis is
 //! the one `Analysis::open` builds.
 
-use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
-use logfork_core::diff_engine::DiffConfig;
-use logfork_core::indexer;
-use logfork_core::models::{DiffSummary, IndexedLogFile};
-use logfork_core::synth::{SynthSpec, generate};
+use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
+use logveer_core::diff_engine::DiffConfig;
+use logveer_core::indexer;
+use logveer_core::models::{DiffSummary, IndexedLogFile};
+use logveer_core::synth::{SynthSpec, generate};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -155,7 +155,7 @@ fn progress_reaches_the_total() {
 
 #[test]
 fn errors() {
-    let missing = PathBuf::from("/nonexistent/logfork.log");
+    let missing = PathBuf::from("/nonexistent/logveer.log");
     assert!(
         Analysis::start(
             vec![],

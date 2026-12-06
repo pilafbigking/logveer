@@ -1,11 +1,11 @@
 //! Integration tests for `indexer`: plain text on disk, gzip, zip, ANSI,
 //! non-UTF-8, CRLF, missing final newline, empty input.
 
-use logfork_core::indexer::{
+use logveer_core::indexer::{
     IndexOptions, index_bytes, index_path, read_entry_message, read_entry_text, read_entry_texts,
 };
-use logfork_core::models::{IndexedLogFile, LogSource};
-use logfork_core::testutil::ExactAssigner;
+use logveer_core::models::{IndexedLogFile, LogSource};
+use logveer_core::testutil::ExactAssigner;
 use std::io::Write;
 use std::path::Path;
 

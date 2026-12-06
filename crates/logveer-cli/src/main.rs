@@ -1,37 +1,37 @@
-//! `logfork` command line and local MCP server (SPEC.md §4).
+//! `logveer` command line and local MCP server (SPEC.md §4).
 
 mod html;
 mod licensing;
 mod mcp;
 mod report;
 
-use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
-use logfork_core::diff_engine::DiffConfig;
-use logfork_core::line_index::LineIndex;
-use logfork_core::redactor::{Redactor, RedactorConfig};
-use logfork_core::synth::{SynthSpec, generate};
+use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
+use logveer_core::diff_engine::DiffConfig;
+use logveer_core::line_index::LineIndex;
+use logveer_core::redactor::{Redactor, RedactorConfig};
+use logveer_core::synth::{SynthSpec, generate};
 use report::{Scrub, file_label, first_line};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-logfork — compare a bad log against good baselines
+logveer — compare a bad log against good baselines
 
 USAGE:
-  logfork diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json [--all-lines]]
-  logfork export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
-  logfork segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
-  logfork lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
-  logfork view <FILE> [--from LINE] [--limit N]   (raw lines at once, no analysis)
-  logfork redact [FILE|-] [--map]
-  logfork sample --out <DIR> [--size-mb N] [--seed N]
-  logfork mcp            (MCP server on stdio, for Claude Code / Cursor)
-  logfork license [--request-code | --install <LICENSE> [--cert <ACTIVATION>] | --remove]
+  logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json [--all-lines]]
+  logveer export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
+  logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
+  logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
+  logveer view <FILE> [--from LINE] [--limit N]   (raw lines at once, no analysis)
+  logveer redact [FILE|-] [--map]
+  logveer sample --out <DIR> [--size-mb N] [--seed N]
+  logveer mcp            (MCP server on stdio, for Claude Code / Cursor)
+  logveer license [--request-code | --install <LICENSE> [--cert <ACTIVATION>] | --remove]
 
 Free version: 1 good vs 1 bad log, each a plain file of at most 5 MB; no
-HTML export. LogFork Pro (activated in the desktop app, or with
-`logfork license`) removes the limits for the app, this command and MCP.
+HTML export. Logveer Pro (activated in the desktop app, or with
+`logveer license`) removes the limits for the app, this command and MCP.
 
 diff, segments and lines also take a filter, applied to every file before comparing:
   --app NAME   keep an Android app's processes (pids found per file from
@@ -61,7 +61,7 @@ fn main() -> ExitCode {
         Some("mcp") => mcp::serve().map_err(|e| e.to_string()),
         Some("license") => cmd_license(&args[1..]),
         Some("-V" | "--version" | "version") => {
-            println!("logfork {}", env!("CARGO_PKG_VERSION"));
+            println!("logveer {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("-h" | "--help" | "help") | None => {
@@ -208,7 +208,7 @@ fn cmd_view(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
     let path = PathBuf::from(a.positional.first().ok_or("give a FILE")?);
     let t = std::time::Instant::now();
-    let ix = match logfork_core::indexer::load(&path).map_err(|e| e.to_string())? {
+    let ix = match logveer_core::indexer::load(&path).map_err(|e| e.to_string())? {
         None => LineIndex::from_file(&path).map_err(|e| e.to_string())?,
         Some(bytes) => LineIndex::from_bytes(&path.display().to_string(), bytes),
     };
@@ -552,14 +552,14 @@ fn cmd_sample(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_license(args: &[String]) -> Result<(), String> {
-    use logfork_core::activation::{self, Standing};
+    use logveer_core::activation::{self, Standing};
     let a = Args::parse(args)?;
     if a.flag("--request-code") {
         let dev = activation::device_id().map_err(|e| e.to_string())?;
         println!("{}", activation::request_code(&dev));
         println!(
-            "Open https://logfork-license.pilafbigking.com/offline on any device with internet,\n\
-             paste this code and your license, then run:\n  logfork license --install <LICENSE> --cert <LFA1-...>"
+            "Open https://logveer-license.pilafbigking.com/offline on any device with internet,\n\
+             paste this code and your license, then run:\n  logveer license --install <LICENSE> --cert <LVA1-...>"
         );
         return Ok(());
     }
@@ -571,7 +571,7 @@ fn cmd_license(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if let Some(key) = a.one("--install") {
-        logfork_core::license::verify(&key).map_err(|e| e.to_string())?;
+        logveer_core::license::verify(&key).map_err(|e| e.to_string())?;
         activation::save_key(&key).map_err(|e| e.to_string())?;
         if let Some(cert) = a.one("--cert") {
             activation::save_cert(&cert).map_err(|e| e.to_string())?;
@@ -593,15 +593,15 @@ fn cmd_license(args: &[String]) -> Result<(), String> {
         format!("{yy:04}-{mm:02}-{dd:02}")
     };
     match &s {
-        Standing::Free => println!("LogFork free version (no license on this computer)"),
+        Standing::Free => println!("Logveer free version (no license on this computer)"),
         Standing::Pro(l) => println!(
-            "LogFork Pro, license {}…, updates until {}",
+            "Logveer Pro, license {}…, updates until {}",
             &l.license_id[..8],
             l.updates_until.map_or_else(|| "forever".into(), day)
         ),
         Standing::NeedsActivation(l) => println!(
             "license {}… is saved but not activated on this computer.\n\
-             Activate it in the desktop app, or offline: logfork license --request-code",
+             Activate it in the desktop app, or offline: logveer license --request-code",
             &l.license_id[..8]
         ),
         Standing::UpdatesEnded(l) => println!(

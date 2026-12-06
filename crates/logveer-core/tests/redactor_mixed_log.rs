@@ -1,7 +1,7 @@
 //! End-to-end redaction over a realistic mixed Android + server log.
 //! All values below are made up.
 
-use logfork_core::redactor::{RedactKind, Redactor, RedactorConfig};
+use logveer_core::redactor::{RedactKind, Redactor, RedactorConfig};
 use std::time::Instant;
 
 const SECRETS: &[&str] = &[
@@ -69,7 +69,7 @@ fn no_secret_survives_and_roundtrip_is_exact() {
     }
 }
 
-/// `cargo test --release -p logfork-core --test redactor_mixed_log -- --ignored --nocapture`
+/// `cargo test --release -p logveer-core --test redactor_mixed_log -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn perf_redact_throughput() {

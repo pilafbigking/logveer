@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(dr.template_pattern(a), "");
     }
 
-    /// `cargo test --release -p logfork-core --lib drain -- --ignored --nocapture`
+    /// `cargo test --release -p logveer-core --lib drain -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn perf_drain_throughput() {

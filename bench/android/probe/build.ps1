@@ -20,7 +20,7 @@ Push-Location out\dex; & "$jbin\jar.exe" uf ..\base.apk classes.dex; Pop-Locatio
 & "$bt\zipalign.exe" -f -p 4 out\base.apk out\aligned.apk
 if (-not (Test-Path probe.keystore)) {
   # throwaway debug key for this test app only; keytool reports on stderr
-  cmd /c "`"$jbin\keytool.exe`" -genkeypair -keystore probe.keystore -storepass android -keypass android -alias probe -keyalg RSA -keysize 2048 -validity 3650 -dname `"CN=LogFork probe`" 2>nul"
+  cmd /c "`"$jbin\keytool.exe`" -genkeypair -keystore probe.keystore -storepass android -keypass android -alias probe -keyalg RSA -keysize 2048 -validity 3650 -dname `"CN=Logveer probe`" 2>nul"
 }
 & "$bt\apksigner.bat" sign --ks probe.keystore --ks-pass pass:android --out out\probe.apk out\aligned.apk
 if ($LASTEXITCODE) { throw "apksigner" }

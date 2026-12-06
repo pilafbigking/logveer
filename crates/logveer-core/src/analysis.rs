@@ -311,7 +311,7 @@ impl Analysis {
         let mut o = opts.clone();
         o.index.progress = Some(done.clone());
         let worker = std::thread::Builder::new()
-            .name("logfork-index".into())
+            .name("logveer-index".into())
             .spawn(move || Analysis::open(background, bad, &o))?;
 
         let lines = std::thread::scope(|sc| {

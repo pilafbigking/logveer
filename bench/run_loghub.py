@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Real-data comparison: LogFork vs LogJuicer on Loghub datasets.
+"""Real-data comparison: Logveer vs LogJuicer on Loghub datasets.
 
 Loghub data is "freely available for research or academic work": this is an
 internal evaluation only. Data stays outside the repository and numbers are
 not for marketing.
 
-    python3 -I bench/run_loghub.py --data ../logfork-data \
+    python3 -I bench/run_loghub.py --data ../logveer-data \
         --logjuicer /path/to/logjuicer --out bench/results/loghub-<date>.json
 
 BGL (line-level alert labels):
@@ -20,10 +20,10 @@ BGL (line-level alert labels):
     first_near    first flagged line within 50 lines of the first alert
     first_alert   first flagged line is an alert line
     hit1 / hit10  top 1 / top 10 flagged results include an alert line
-                  (LogFork: items by severity, using each item's first bad
+                  (Logveer: items by severity, using each item's first bad
                   line; LogJuicer: anomalies in report order)
     prec10        share of the top 10 that are alert lines
-    flagged       LogFork: items; LogJuicer: anomaly lines
+    flagged       Logveer: items; LogJuicer: anomaly lines
 
 Hadoop (job-level labels only, a weak proxy):
   A failed job's ApplicationMaster log vs the normal runs of the same program.
@@ -40,7 +40,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOGFORK = os.path.join(ROOT, "target", "release", "logfork")
+LOGVEER = os.path.join(ROOT, "target", "release", "logveer")
 
 
 def timed(cmd):
@@ -55,8 +55,8 @@ def timed(cmd):
     return p.stdout, round(wall), round(rss, 1) if rss else None
 
 
-def run_logfork(goods, bad, extra=()):
-    args = [LOGFORK, "diff", "--json", "--top", "200", *extra]
+def run_logveer(goods, bad, extra=()):
+    args = [LOGVEER, "diff", "--json", "--top", "200", *extra]
     for g in goods:
         args += ["--good", g]
     out, wall, rss = timed(args + ["--bad", bad])
@@ -141,15 +141,15 @@ def bgl(data, window, max_pairs, max_fp, lj, tmp):
         base = [files[c] for c in [c for c in clean if c < w][-2:]]
         al = set(alerts[w])
         row = {"window": w, "alerts": len(al), "first_alert": alerts[w][0]}
-        row["logfork"] = score_lines(run_logfork(base, files[w]), al, alerts[w][0])
+        row["logveer"] = score_lines(run_logveer(base, files[w]), al, alerts[w][0])
         if lj:
             row["logjuicer"] = score_lines(run_logjuicer(lj, base, files[w], tmp), al, alerts[w][0])
         rows.append(row)
         print("BGL", json.dumps(row), flush=True)
     for w in fp_bad:
         base = [files[c] for c in [c for c in clean if c < w][-2:]]
-        lf = run_logfork(base, files[w])
-        row = {"window": w, "logfork_items": lf["flagged"], "logfork_timing": lf["timing"]}
+        lf = run_logveer(base, files[w])
+        row = {"window": w, "logveer_items": lf["flagged"], "logveer_timing": lf["timing"]}
         if lj:
             row["logjuicer_lines"] = run_logjuicer(lj, base, files[w], tmp)["flagged"]
         fps.append(row)
@@ -183,7 +183,7 @@ def hadoop(data, lj, tmp):
             continue
         goods, bad = [am(a) for a in normals], am(app)
         row = {"app": app, "program": p, "failure": k}
-        for name, res in [("logfork", run_logfork(goods, bad))] + (
+        for name, res in [("logveer", run_logveer(goods, bad))] + (
             [("logjuicer", run_logjuicer(lj, goods, bad, tmp))] if lj else []
         ):
             row[name] = {
@@ -215,14 +215,14 @@ def main():
     ap.add_argument("--fp", type=int, default=20)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
-    if not os.path.exists(LOGFORK):
-        sys.exit("build first: cargo build --release -p logfork-cli")
+    if not os.path.exists(LOGVEER):
+        sys.exit("build first: cargo build --release -p logveer-cli")
 
     with tempfile.TemporaryDirectory() as tmp:
         rows, fps = bgl(a.data, a.window, a.pairs, a.fp, a.logjuicer, tmp)
         hrows = hadoop(a.data, a.logjuicer, tmp)
 
-    tools = ["logfork"] + (["logjuicer"] if a.logjuicer else [])
+    tools = ["logveer"] + (["logjuicer"] if a.logjuicer else [])
     summary = {"bgl": {"pairs": len(rows), "window_lines": a.window}, "bgl_fp": {"pairs": len(fps)}, "hadoop": {"jobs": len(hrows)}}
     for t in tools:
         summary["bgl"][t] = {
@@ -235,8 +235,8 @@ def main():
             "hit5": mean([r[t]["hit5"] for r in hrows]),
             "flagged_median": median([r[t]["flagged"] for r in hrows]),
         }
-    summary["bgl_fp"]["logfork_items_mean"] = mean([r["logfork_items"] for r in fps])
-    summary["bgl_fp"]["logfork_items_zero"] = mean([r["logfork_items"] == 0 for r in fps])
+    summary["bgl_fp"]["logveer_items_mean"] = mean([r["logveer_items"] for r in fps])
+    summary["bgl_fp"]["logveer_items_zero"] = mean([r["logveer_items"] == 0 for r in fps])
     if a.logjuicer:
         summary["bgl_fp"]["logjuicer_lines_mean"] = mean([r["logjuicer_lines"] for r in fps])
         summary["bgl_fp"]["logjuicer_lines_zero"] = mean([r["logjuicer_lines"] == 0 for r in fps])

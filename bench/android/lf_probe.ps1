@@ -5,10 +5,10 @@
 #   powershell -File lf_probe.ps1 -Set anr   -Name bad0 -Mode bad   # main thread stalls 15 s while a tap arrives
 #   powershell -File lf_probe.ps1 -Set http  -Name bad0 -Mode bad   # local server (lf_server.py) answers 503
 #   powershell -File lf_probe.ps1 -Set mem   -Name bad0 -Mode bad   # app fills its own Java heap until OutOfMemoryError
-# Install first: adb install -r probe\out\probe.apk ; remove afterwards: adb uninstall dev.logfork.probe
+# Install first: adb install -r probe\out\probe.apk ; remove afterwards: adb uninstall dev.logveer.probe
 param([string]$Name, [string]$Set, [string]$Mode = "good")
 $adb = "$env:LOCALAPPDATA\Android\sdk\platform-tools\adb.exe"
-$pkg = "dev.logfork.probe"
+$pkg = "dev.logveer.probe"
 $out = "$env:USERPROFILE\lfrec\$Set"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $bad = $Mode -eq "bad"

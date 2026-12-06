@@ -1,4 +1,4 @@
-package dev.logfork.probe;
+package dev.logveer.probe;
 
 import android.Manifest;
 import android.app.Activity;
@@ -46,7 +46,7 @@ public class Main extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         TextView v = new TextView(this);
-        v.setText("LogFork probe");
+        v.setText("Logveer probe");
         v.setTextSize(32);
         v.setOnClickListener(x -> Log.i(T, "tap handled at uptime " + SystemClock.uptimeMillis()));
         setContentView(v);

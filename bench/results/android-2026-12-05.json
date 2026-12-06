@@ -17,7 +17,7 @@
         "truth_lines": 16,
         "first_fault": 849,
         "lines": 3541,
-        "logfork": {
+        "logveer": {
           "first_line": 4,
           "first_is_fault": false,
           "first_near": false,
@@ -49,7 +49,7 @@
         "truth_lines": 16,
         "first_fault": 931,
         "lines": 3517,
-        "logfork": {
+        "logveer": {
           "first_line": 2,
           "first_is_fault": false,
           "first_near": false,
@@ -80,17 +80,17 @@
     "good_vs_good": [
       {
         "bad": "good0.log",
-        "logfork_items": 415,
+        "logveer_items": 415,
         "logjuicer_lines": 572
       },
       {
         "bad": "good1.log",
-        "logfork_items": 55,
+        "logveer_items": 55,
         "logjuicer_lines": 18
       },
       {
         "bad": "good2.log",
-        "logfork_items": 151,
+        "logveer_items": 151,
         "logjuicer_lines": 153
       }
     ]
@@ -102,7 +102,7 @@
         "truth_lines": 10,
         "first_fault": 144,
         "lines": 524,
-        "logfork": {
+        "logveer": {
           "first_line": 1077,
           "first_is_fault": true,
           "first_near": false,
@@ -134,7 +134,7 @@
         "truth_lines": 9,
         "first_fault": 144,
         "lines": 525,
-        "logfork": {
+        "logveer": {
           "first_line": 1113,
           "first_is_fault": true,
           "first_near": false,
@@ -165,17 +165,17 @@
     "good_vs_good": [
       {
         "bad": "good0.log",
-        "logfork_items": 4,
+        "logveer_items": 4,
         "logjuicer_lines": 5
       },
       {
         "bad": "good1.log",
-        "logfork_items": 2,
+        "logveer_items": 2,
         "logjuicer_lines": 0
       },
       {
         "bad": "good2.log",
-        "logfork_items": 1,
+        "logveer_items": 1,
         "logjuicer_lines": 0
       }
     ]

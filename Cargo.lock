@@ -1945,22 +1945,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "logfork-cli"
+name = "logveer-cli"
 version = "0.0.1"
 dependencies = [
- "logfork-core",
+ "logveer-core",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "logfork-core"
+name = "logveer-core"
 version = "0.0.1"
 dependencies = [
  "ed25519-dalek",
  "flate2",
- "logfork-core",
+ "logveer-core",
  "memchr",
  "regex",
  "serde",
@@ -1971,10 +1971,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "logfork-desktop"
+name = "logveer-desktop"
 version = "0.0.1"
 dependencies = [
- "logfork-core",
+ "logveer-core",
  "serde",
  "serde_json",
  "tauri",

@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use logfork_core::redactor::{RedactKind, Redactor, RedactorConfig};
+use logveer_core::redactor::{RedactKind, Redactor, RedactorConfig};
 
 const IMEI: &str = "860123004567896"; // Luhn-valid, synthetic
 const IMEI2: &str = "990012345678905"; // Luhn-valid, synthetic
@@ -144,7 +144,7 @@ fn big_text(target: usize) -> String {
     out
 }
 
-/// `cargo test -p logfork-core --release --test redactor_e2e -- --ignored --nocapture`
+/// `cargo test -p logveer-core --release --test redactor_e2e -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn throughput_10mb() {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Synthetic benchmark: does `logfork diff` find the injected faults, and how
-quiet is it on good-vs-good? Uses `logfork sample` ground truth (truth.json).
+"""Synthetic benchmark: does `logveer diff` find the injected faults, and how
+quiet is it on good-vs-good? Uses `logveer sample` ground truth (truth.json).
 
-    cargo build --release -p logfork-cli
+    cargo build --release -p logveer-cli
     python3 -I bench/run_synth.py --seeds 5 --size-mb 10 --out bench/results/synth.json
 
 Metrics per seed:
@@ -11,7 +11,7 @@ Metrics per seed:
   drift_found       RSSI template reported as NumericDrift
   stall_found       DNS stall reported as a timing regression on the right line
   fp_items          items reported when the "bad" file is another good run
-  elapsed_ms        index + diff time reported by logfork
+  elapsed_ms        index + diff time reported by logveer
 """
 
 import argparse
@@ -23,13 +23,13 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "target", "release", "logfork")
+BIN = os.path.join(ROOT, "target", "release", "logveer")
 
 
 def run(args):
     out = subprocess.run([BIN] + args, capture_output=True, text=True)
     if out.returncode != 0:
-        sys.exit(f"logfork {' '.join(args)} failed:\n{out.stderr}")
+        sys.exit(f"logveer {' '.join(args)} failed:\n{out.stderr}")
     return out.stdout
 
 
@@ -51,7 +51,7 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     if not os.path.exists(BIN):
-        sys.exit("build first: cargo build --release -p logfork-cli")
+        sys.exit("build first: cargo build --release -p logveer-cli")
 
     rows = []
     with tempfile.TemporaryDirectory() as tmp:

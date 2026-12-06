@@ -1,10 +1,10 @@
 //! Compact JSON views of analysis results, shared by `--json` output and
 //! the MCP tools. Every text field can pass through a redactor.
 
-use logfork_core::analysis::{Analysis, FileRef};
-use logfork_core::indexer::read_entry_text;
-use logfork_core::models::{DiffSummary, IndexedLogFile, RawLineItem, SegmentMatch};
-use logfork_core::redactor::Redactor;
+use logveer_core::analysis::{Analysis, FileRef};
+use logveer_core::indexer::read_entry_text;
+use logveer_core::models::{DiffSummary, IndexedLogFile, RawLineItem, SegmentMatch};
+use logveer_core::redactor::Redactor;
 use serde_json::{Value, json};
 
 const MAX_TEXT: usize = 300;

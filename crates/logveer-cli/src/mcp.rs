@@ -6,9 +6,9 @@
 //! for and unchanged on disk.
 
 use crate::report::{self, Scrub};
-use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
-use logfork_core::diff_engine::DiffConfig;
-use logfork_core::redactor::{Redactor, RedactorConfig};
+use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
+use logveer_core::diff_engine::DiffConfig;
+use logveer_core::redactor::{Redactor, RedactorConfig};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -122,8 +122,8 @@ impl Server {
                     json!({
                         "protocolVersion": v,
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "logfork", "version": env!("CARGO_PKG_VERSION")},
-                        "instructions": "LogFork compares a failing run's log with logs from good runs, offline. Start with diff_logs."
+                        "serverInfo": {"name": "logveer", "version": env!("CARGO_PKG_VERSION")},
+                        "instructions": "Logveer compares a failing run's log with logs from good runs, offline. Start with diff_logs."
                     }),
                 )
             }

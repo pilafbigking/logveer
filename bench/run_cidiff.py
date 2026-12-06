@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Real CI logs: LogFork vs LogJuicer (and CiDiff's published outputs) on the
+"""Real CI logs: Logveer vs LogJuicer (and CiDiff's published outputs) on the
 CiDiff dataset (Hubner et al., ISSTA 2025; Zenodo 15527909, data CC-BY-4.0).
 
 17,906 GitHub Actions jobs that passed and then failed with the same workflow:
 <dataset>/<owner>/<repo>/<run>/success.log and failure.log. Data stays outside
 the repository.
 
-    python3 -I bench/run_cidiff.py --dataset ../logfork-data/cidiff/dataset \
-        --csv ../logfork-data/cidiff/csv --logjuicer /path/to/logjuicer \
+    python3 -I bench/run_cidiff.py --dataset ../logveer-data/cidiff/dataset \
+        --csv ../logveer-data/cidiff/csv --logjuicer /path/to/logjuicer \
         --sample 2000 --out bench/results/cidiff-<date>.json
 
 Accuracy: the 100 pairs a CiDiff author labelled by hand (`human` rows of
@@ -18,12 +18,12 @@ and blank lines removed (timestamps kept) and lines line up one to one.
 
   precision / recall / f1  the paper's metric: the set of failure-log lines a
                            tool outputs vs the labelled set, per pair, then
-                           averaged (no output: 0). LogFork: every bad line of
+                           averaged (no output: 0). Logveer: every bad line of
                            each reported template (`--all-lines`); LogJuicer:
                            anomaly lines; CiDiff, LCS-diff, bigram, keyword:
                            their rows in annotations.csv.
   hit1 / hit5 / hit10      a labelled line among the first k results.
-                           LogFork: items in severity order (first bad line of
+                           Logveer: items in severity order (first bad line of
                            each); others: output lines in file order.
   first_rank               1-based rank of the first labelled result.
   output_lines             size of the output set (what a reader faces).
@@ -45,7 +45,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOGFORK = os.path.join(ROOT, "target", "release", "logfork")
+LOGVEER = os.path.join(ROOT, "target", "release", "logveer")
 STAMP = re.compile(rb"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d{7}Z ?)?")
 ANSI = re.compile(rb"\x1b?\[(?:\d+)?(?:;\d+)*m")
 BASELINES = ["cidiff", "lcs-diff", "bigram", "keyword"]
@@ -74,8 +74,8 @@ def timed(cmd):
     return p.stdout, wall, rss, err
 
 
-def run_logfork(good, bad):
-    out, wall, rss, err = timed([LOGFORK, "diff", "--json", "--all-lines", "--top", "100000",
+def run_logveer(good, bad):
+    out, wall, rss, err = timed([LOGVEER, "diff", "--json", "--all-lines", "--top", "100000",
                                  "--good", good, "--bad", bad])
     if err:
         return {"error": err, "wall_ms": wall}
@@ -139,7 +139,7 @@ def accuracy(args, tmp):
         row = {"path": path, "labelled": len(truth), "failure_lines": n}
         if max(truth) >= n:
             row["warning"] = f"label beyond end of cleaned log ({max(truth)} >= {n})"
-        tools = {"logfork": run_logfork(g, b)}
+        tools = {"logveer": run_logveer(g, b)}
         if args.logjuicer:
             tools["logjuicer"] = run_logjuicer(args.logjuicer, g, b, tmp)
         for name, res in tools.items():
@@ -170,8 +170,8 @@ def scale(args, tmp):
         d, g, b = prep(args.dataset, path, tmp)
         row = {"path": path, "bytes": os.path.getsize(g) + os.path.getsize(b),
                "failure_lines": sum(1 for _ in open(b, "rb"))}
-        lf = run_logfork(g, b)
-        row["logfork"] = ({"error": lf["error"]} if "error" in lf else
+        lf = run_logveer(g, b)
+        row["logveer"] = ({"error": lf["error"]} if "error" in lf else
                           {"wall_ms": lf["wall_ms"], "rss_mb": lf["rss_mb"], "items": lf["items"],
                            "output_lines": len(lf["lines"])})
         if args.logjuicer:
@@ -195,7 +195,7 @@ def q(xs, f):
 
 def summarize(acc, sc):
     s = {"accuracy": {}, "scale": {}}
-    tools = ["logfork", "logjuicer"] + BASELINES
+    tools = ["logveer", "logjuicer"] + BASELINES
     for t in tools:
         rs = [r[t] for r in acc if t in r and "error" not in r[t]]
         if not rs:
@@ -209,7 +209,7 @@ def summarize(acc, sc):
             "median_first_rank": q([x["first_rank"] for x in rs], 0.5),
             "median_output_lines": q([x["output_lines"] for x in rs], 0.5),
         }
-    for t in ("logfork", "logjuicer"):
+    for t in ("logveer", "logjuicer"):
         rs = [r[t] for r in sc if t in r and "error" not in r[t]]
         if not rs:
             continue

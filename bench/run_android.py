@@ -28,10 +28,10 @@ Line-level truth is regex based (SCENARIOS below): every line matching one of
 the patterns is a symptom of the failure. Each pattern was checked to occur in
 no good run. The first truth line is the "first fault".
 
-    python3 -I bench/run_android.py --data ../logfork-data/android \
+    python3 -I bench/run_android.py --data ../logveer-data/android \
         --logjuicer /path/to/logjuicer --out bench/results/android-<date>.json
     python3 -I bench/run_android.py --scenario crash \
-        --data ../logfork-data/android-goods2 --bad-data ../logfork-data/android-crash
+        --data ../logveer-data/android-goods2 --bad-data ../logveer-data/android-crash
 """
 
 import argparse
@@ -42,7 +42,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run_loghub import LOGFORK, run_logfork, run_logjuicer  # noqa: E402
+from run_loghub import LOGVEER, run_logveer, run_logjuicer  # noqa: E402
 
 SCENARIOS = {
     "offline": [
@@ -112,15 +112,15 @@ SCENARIOS = {
     "mem": [
         r"OutOfMemory",
         r"E AndroidRuntime",
-        r"dev\.logfork\.probe \(pid \d+\) has died",
+        r"dev\.logveer\.probe \(pid \d+\) has died",
         r"Clamp target GC heap|Alloc concurrent|WaitForGcToComplete|Waiting for a blocking GC",
-        r"crash : dev\.logfork",
-        r"Force finishing activity dev\.logfork",
+        r"crash : dev\.logveer",
+        r"Force finishing activity dev\.logveer",
         r"Channel is unrecoverably broken|Consumer closed input channel",
-        r"AppError : uid=\d+, pkg=dev\.logfork",
+        r"AppError : uid=\d+, pkg=dev\.logveer",
     ],
 }
-APP = {s: "dev.logfork.probe" for s in ("perm", "store", "anr", "http", "mem")}
+APP = {s: "dev.logveer.probe" for s in ("perm", "store", "anr", "http", "mem")}
 TRUTH_RE = None
 
 
@@ -131,7 +131,7 @@ SYSTEM_APP_TAGS = {"ActivityManager", "InputDispatcher", "NetdEventListenerServi
 
 
 def app_only(path, app, out):
-    """Same rule as LogFork's --app: lines from `app`'s processes, plus system
+    """Same rule as Logveer's --app: lines from `app`'s processes, plus system
     reports naming `app` (a tag in SYSTEM_APP_TAGS, or level E / F)."""
     lines = open(path, encoding="utf-8", errors="replace").read().splitlines(keepends=True)
     pids = {m.group(1) for line in lines for m in [START.search(line)] if m and m.group(2) == app}
@@ -189,8 +189,8 @@ def main():
     global TRUTH_RE
     TRUTH_RE = re.compile("|".join(SCENARIOS[a.scenario]))
     a.app = a.app or APP.get(a.scenario, "com.android.chrome")
-    if not os.path.exists(LOGFORK):
-        sys.exit("build first: cargo build --release -p logfork-cli")
+    if not os.path.exists(LOGVEER):
+        sys.exit("build first: cargo build --release -p logveer-cli")
     logs = lambda d, pre: [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.startswith(pre) and f.endswith(".log")]
     goods = logs(a.data, "good")
     bads = logs(a.bad_data or a.data, "bad")
@@ -204,7 +204,7 @@ def main():
         sub = os.path.join(tmp, "app")
         os.makedirs(sub)
         cut = lambda p: app_only(p, a.app, os.path.join(sub, os.path.basename(p)))
-        # LogJuicer gets pre-filtered copies; LogFork uses its own --app filter
+        # LogJuicer gets pre-filtered copies; Logveer uses its own --app filter
         # on the original files, so its line numbers are scored against the
         # original truth lines.
         out["app_only"] = compare(
@@ -216,20 +216,20 @@ def main():
         # Result files are committed: keep scores only, no log text.
         for part in ("whole_device", "app_only"):
             for row in out[part]["pairs"]:
-                for t in ("logfork", "logjuicer"):
+                for t in ("logveer", "logjuicer"):
                     row.get(t, {}).pop("top5", None)
         json.dump(out, open(a.out, "w"), indent=2)
 
 
 def compare(goods, bads, lj, tmp, lf=None):
-    """lf: (goods, bads, extra args) for LogFork when it reads other files."""
+    """lf: (goods, bads, extra args) for Logveer when it reads other files."""
     lf_goods, lf_bads, extra = lf or (goods, bads, [])
     rows, fps = [], []
     for b, lb in zip(bads, lf_bads):
         t = truth_lines(b)
         row = {"bad": os.path.basename(b), "truth_lines": len(t), "first_fault": min(t) if t else None}
         row["lines"] = sum(1 for _ in open(b, "rb"))
-        row["logfork"] = score(run_logfork(lf_goods, lb, extra), truth_lines(lb))
+        row["logveer"] = score(run_logveer(lf_goods, lb, extra), truth_lines(lb))
         if lj:
             row["logjuicer"] = score(run_logjuicer(lj, goods, b, tmp), t)
         rows.append(row)
@@ -237,7 +237,7 @@ def compare(goods, bads, lj, tmp, lf=None):
     for i, b in enumerate(goods):  # leave-one-out good vs other goods
         rest = goods[:i] + goods[i + 1 :]
         lrest = lf_goods[:i] + lf_goods[i + 1 :]
-        row = {"bad": os.path.basename(b), "logfork_items": run_logfork(lrest, lf_goods[i], extra)["flagged"]}
+        row = {"bad": os.path.basename(b), "logveer_items": run_logveer(lrest, lf_goods[i], extra)["flagged"]}
         if lj:
             row["logjuicer_lines"] = run_logjuicer(lj, rest, b, tmp)["flagged"]
         fps.append(row)

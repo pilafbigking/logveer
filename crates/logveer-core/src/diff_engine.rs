@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(r.bad_range, (rows.len(), rows.len()));
     }
 
-    /// `cargo test --release -p logfork-core --lib diff_engine -- --ignored --nocapture`
+    /// `cargo test --release -p logveer-core --lib diff_engine -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn perf_three_files_500k() {

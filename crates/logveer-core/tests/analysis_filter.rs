@@ -1,8 +1,8 @@
 //! Process / tag filter: whole-device logcat where another process is noisy.
 
-use logfork_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
-use logfork_core::diff_engine::DiffConfig;
-use logfork_core::models::DiffCategory;
+use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
+use logveer_core::diff_engine::DiffConfig;
+use logveer_core::models::DiffCategory;
 
 const WORDS: [&str; 6] = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
 

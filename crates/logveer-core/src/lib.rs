@@ -1,4 +1,4 @@
-//! LogFork core engine: indexing, template clustering, semantic diff,
+//! Logveer core engine: indexing, template clustering, semantic diff,
 //! cross-file segment matching and local redaction. No Tauri dependency.
 //!
 //! Module ownership in phase 1 (see AGENTS.md): each module is developed on its

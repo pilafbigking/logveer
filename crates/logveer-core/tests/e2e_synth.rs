@@ -1,10 +1,10 @@
 //! End to end on synthetic logs with known faults: index → diff → segment
 //! match → local diff, checked against the generator's ground truth.
 
-use logfork_core::analysis::{Analysis, AnalysisOptions, FileRef};
-use logfork_core::diff_engine::DiffConfig;
-use logfork_core::models::{DiffCategory, DiffSummary};
-use logfork_core::synth::{SynthSpec, SynthTruth, generate};
+use logveer_core::analysis::{Analysis, AnalysisOptions, FileRef};
+use logveer_core::diff_engine::DiffConfig;
+use logveer_core::models::{DiffCategory, DiffSummary};
+use logveer_core::synth::{SynthSpec, SynthTruth, generate};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -163,7 +163,7 @@ fn good_vs_good_is_quiet() {
 }
 
 /// SPEC phase-1 sizes: 2 × 10 MB good + 15 MB bad.
-/// `cargo test --release -p logfork-core --test e2e_synth -- --ignored --nocapture`
+/// `cargo test --release -p logveer-core --test e2e_synth -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn e2e_spec_sizes() {

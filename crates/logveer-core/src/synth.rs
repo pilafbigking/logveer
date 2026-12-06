@@ -1,5 +1,5 @@
 //! Synthetic Android-style logs with known, injected faults. Used by the
-//! end-to-end tests, the `logfork sample` command and the benchmark: the
+//! end-to-end tests, the `logveer sample` command and the benchmark: the
 //! ground truth (where each fault is) is returned alongside the log.
 //!
 //! Shape: logcat `threadtime` lines from several interleaved threads
