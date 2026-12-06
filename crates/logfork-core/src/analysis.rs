@@ -114,6 +114,23 @@ impl Input {
     }
 }
 
+/// Progress of a [`Staged`] analysis, readable from any thread.
+#[derive(Debug, Clone)]
+pub struct ProgressHandle {
+    done: Arc<AtomicU64>,
+    total: u64,
+}
+
+impl ProgressHandle {
+    /// (bytes split into entries so far, total bytes).
+    pub fn get(&self) -> (u64, u64) {
+        (
+            self.done.load(Ordering::Relaxed).min(self.total),
+            self.total,
+        )
+    }
+}
+
 /// An analysis whose files can already be shown line by line while the full
 /// index (entries, templates) is built on a background thread; see
 /// [`Analysis::start`].
@@ -156,6 +173,14 @@ impl Staged {
     }
     pub fn is_ready(&self) -> bool {
         self.worker.is_finished()
+    }
+    /// A handle that keeps reporting [`Staged::progress`] after `self` is
+    /// consumed by [`Staged::wait`] (e.g. on another thread).
+    pub fn progress_handle(&self) -> ProgressHandle {
+        ProgressHandle {
+            done: self.done.clone(),
+            total: self.total,
+        }
     }
     /// Block until the full analysis is built.
     pub fn wait(self) -> Result<Analysis> {

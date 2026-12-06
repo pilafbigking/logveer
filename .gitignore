@@ -8,3 +8,7 @@ __pycache__/
 # local build output and debug signing key of the test app
 /bench/android/probe/out/
 /bench/android/probe/probe.keystore
+# desktop app: npm packages, front-end build, Tauri generated schemas
+/node_modules/
+/frontend-dist/
+/src-tauri/gen/

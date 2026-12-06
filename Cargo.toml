@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/logfork-core", "crates/logfork-cli"]
+members = ["crates/logfork-core", "crates/logfork-cli", "src-tauri"]
 
 [workspace.package]
 version = "0.0.1"
