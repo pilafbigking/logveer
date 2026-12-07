@@ -830,6 +830,12 @@ fn is_code_key(k: &str) -> bool {
             | "resp_code"
             | "response_code"
             | "result_code"
+            | "eventid"
+            | "event_id"
+            | "sqlstate"
+            | "ntstatus"
+            | "hresult"
+            | "winerror"
     )
 }
 
@@ -1451,5 +1457,15 @@ mod tests {
             s1, s2,
             "SQL IN list and quoted strings should share template"
         );
+
+        let e1 = dr.assign(0, "Channel=Sysmon EventID=1 Image=cmd.exe");
+        let e10 = dr.assign(0, "Channel=Sysmon EventID=10 Image=cmd.exe");
+        assert_ne!(e1, e10, "EventID=1 and EventID=10 must stay distinct");
+        assert!(dr.template_pattern(e1).contains("EventID=1"));
+        assert!(dr.template_pattern(e10).contains("EventID=10"));
+
+        let q1 = dr.assign(0, "query failed SQLSTATE=40001");
+        let q2 = dr.assign(0, "query failed SQLSTATE=23505");
+        assert_ne!(q1, q2, "SQLSTATE codes must stay distinct");
     }
 }

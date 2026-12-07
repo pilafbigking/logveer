@@ -55,10 +55,14 @@ pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
     let parsed = match b.first() {
         Some(b'<') => parse_syslog(b),
         Some(b'{') => parse_json_prefix(line),
-        Some(b'0'..=b'9') => parse_dated(b, 0).or_else(|| parse_clf_access(b)),
-        Some(b'[') => parse_dated(b, 1),
-        Some(b'A'..=b'Z') => parse_rfc3164_body(b, 0).or_else(|| parse_logcat_brief(b, 0)),
-        Some(_) => parse_clf_access(b),
+        Some(b'0'..=b'9') => parse_dated(b, 0)
+            .or_else(|| parse_clf_access(b))
+            .or_else(|| parse_source_prefixed(b)),
+        Some(b'[') => parse_dated(b, 1).or_else(|| parse_source_prefixed(b)),
+        Some(b'A'..=b'Z') => parse_rfc3164_body(b, 0)
+            .or_else(|| parse_logcat_brief(b, 0))
+            .or_else(|| parse_source_prefixed(b)),
+        Some(_) => parse_clf_access(b).or_else(|| parse_source_prefixed(b)),
         _ => None,
     };
     let mut p = parsed.unwrap_or_default();
@@ -638,6 +642,64 @@ fn parse_syslog_host_tag(b: &[u8], pos: usize, require_pid: bool) -> Option<Pars
         module: Some(str_of(b, tag_start, tag_end)),
         message_start: msg,
     })
+}
+
+/// Compound prefix where a source/filename/container tag precedes the timestamp:
+/// - `nova-api.log.1.2017-05-16_13:53:08 2017-05-16 00:00:00.008 25746 INFO ...`
+/// - `api-1 | 2026-12-07T10:00:00.123Z INFO started`
+/// - `[pod/web-1/app] 2026-12-07T10:00:00Z WARN retry`
+/// - `app.log:2026-12-07 10:00:00 ERROR boom`
+fn parse_source_prefixed(b: &[u8]) -> Option<ParsedPrefix> {
+    if matches!(b.first(), None | Some(b' ' | b'\t')) {
+        return None;
+    }
+    let limit = b.len().min(96);
+    let mut sep = 0usize;
+    let mut saw_source_char = false;
+    while sep < limit {
+        match b[sep] {
+            b' ' | b'\t' | b'|' => break,
+            b':' if (b.get(sep + 1) == Some(&b'[') && parse_dated(b, sep + 2).is_some())
+                || (b.get(sep + 1).is_some_and(u8::is_ascii_digit)
+                    && parse_dated(b, sep + 1).is_some()) =>
+            {
+                break;
+            }
+            c => {
+                if matches!(c, b'.' | b'/' | b'-' | b'_' | b'[' | b']' | b':') {
+                    saw_source_char = true;
+                }
+                sep += 1;
+            }
+        }
+    }
+    if sep == 0 || sep >= limit {
+        return None;
+    }
+    let mut next = skip_ws(b, sep);
+    let has_pipe = b.get(next) == Some(&b'|');
+    if has_pipe {
+        next = skip_ws(b, next + 1);
+    } else if b.get(next) == Some(&b':') {
+        next += 1;
+    }
+    if !has_pipe && !saw_source_char {
+        return None;
+    }
+    let mut p = match b.get(next) {
+        Some(b'[') => parse_dated(b, next + 1)?,
+        Some(b'0'..=b'9') => parse_dated(b, next)?,
+        Some(b'A'..=b'Z') => parse_rfc3164_body(b, next)?,
+        _ => return None,
+    };
+    if p.module.is_none() {
+        let src = str_of(b, 0, sep);
+        let cleaned = src.trim_matches(|c: char| c == '[' || c == ']' || c == ':');
+        if !cleaned.is_empty() {
+            p.module = Some(cleaned.to_owned());
+        }
+    }
+    Some(p)
 }
 
 /// `TIMESTAMP HOST APP PROCID MSGID SD [MSG]` after `<PRI>VERSION `.
@@ -1234,5 +1296,32 @@ mod tests {
         let p3 = parse_line_prefix(ep_ns);
         assert_eq!(p3.ts_ms, Some(1_733_392_800_123));
         assert_eq!(p3.module.as_deref(), Some("net"));
+    }
+
+    #[test]
+    fn compound_source_prefixed_timestamps() {
+        let os = "nova-api.log.1.2017-05-16_13:53:08 2017-05-16 00:00:00.008 25746 INFO nova.osapi_compute.wsgi.server [req-1] ok";
+        let p = parse_line_prefix(os);
+        assert_eq!(p.ts_ms, Some(ms(2017, 5, 16, 0, 0, 0, 8)));
+        assert_eq!(p.pid, Some(25746));
+        assert!(msg(os, &p).contains("[req-1] ok"));
+
+        let dc = "api-1 | 2026-12-07T10:00:00.123Z INFO started";
+        let p2 = parse_line_prefix(dc);
+        assert_eq!(p2.ts_ms, Some(ms(2026, 12, 7, 10, 0, 0, 123)));
+        assert_eq!(p2.module.as_deref(), Some("api-1"));
+        assert_eq!(msg(dc, &p2), "started");
+
+        let k8s = "[pod/web-1/app] 2026-12-07T10:00:00Z WARN retry";
+        let p3 = parse_line_prefix(k8s);
+        assert_eq!(p3.ts_ms, Some(ms(2026, 12, 7, 10, 0, 0, 0)));
+        assert_eq!(p3.module.as_deref(), Some("pod/web-1/app"));
+        assert_eq!(msg(k8s, &p3), "retry");
+
+        let grep_h = "app.log:2026-12-07 10:00:00 ERROR boom";
+        let p4 = parse_line_prefix(grep_h);
+        assert_eq!(p4.ts_ms, Some(ms(2026, 12, 7, 10, 0, 0, 0)));
+        assert_eq!(p4.module.as_deref(), Some("app.log"));
+        assert_eq!(msg(grep_h, &p4), "boom");
     }
 }
