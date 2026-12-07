@@ -31,11 +31,12 @@ pub enum RedactKind {
     Imsi,
     Mac,
     UserPath,
+    Phone,
     Custom,
 }
 
 impl RedactKind {
-    const COUNT: usize = 9;
+    const COUNT: usize = 10;
 
     /// Placeholder prefix, e.g. `IP` in `<IP_1>`.
     fn label(self) -> &'static str {
@@ -48,6 +49,7 @@ impl RedactKind {
             RedactKind::Imsi => "IMSI",
             RedactKind::Mac => "MAC",
             RedactKind::UserPath => "USER",
+            RedactKind::Phone => "PHONE",
             RedactKind::Custom => "CUSTOM",
         }
     }
@@ -281,7 +283,7 @@ fn merge(accepted: Vec<Span>, cands: Vec<Span>) -> Vec<Span> {
 }
 
 static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<(?:IP|IPV6|EMAIL|TOKEN|IMEI|IMSI|MAC|USER|CUSTOM)_[0-9]+>").unwrap()
+    Regex::new(r"<(?:IP|IPV6|EMAIL|TOKEN|IMEI|IMSI|MAC|USER|PHONE|CUSTOM)_[0-9]+>").unwrap()
 });
 
 fn rule(kind: RedactKind, pat: &str, group: Group, validate: Option<Validator>) -> Rule {
@@ -434,6 +436,19 @@ static BUILTIN_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             Some(validate_imei_dashed),
         ),
         rule(Imei, r"[0-9]{15}", Whole, Some(validate_bare_15)),
+        // --- Phone numbers (after IMEI/IMSI so 15-digit device ids win).
+        rule(
+            Phone,
+            r#"(?i)(?-u:\b)(?:phone|mobile|tel|telephone|cell|msisdn|caller|callee)["']?[ \t]*[:=][ \t]*["']?(\+?[0-9][0-9 \-]{6,16}[0-9])"#,
+            FirstSet,
+            Some(validate_keyed_phone),
+        ),
+        rule(
+            Phone,
+            r"(?:\+?86[- ]?)?1[3-9][0-9][- ]?[0-9]{4}[- ]?[0-9]{4}",
+            Whole,
+            Some(validate_cn_mobile),
+        ),
     ]
 });
 
@@ -636,6 +651,26 @@ fn validate_bare_15(t: &str, s: usize, e: usize) -> Option<(usize, usize, Redact
         .binary_search(&mcc)
         .is_ok()
         .then_some((s, e, RedactKind::Imsi))
+}
+
+fn validate_keyed_phone(t: &str, s: usize, e: usize) -> Option<(usize, usize, RedactKind)> {
+    let digits: Vec<u8> = t.as_bytes()[s..e]
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_digit)
+        .collect();
+    ((7..=15).contains(&digits.len()) && !all_same(&digits)).then_some((s, e, RedactKind::Phone))
+}
+
+fn validate_cn_mobile(t: &str, s: usize, e: usize) -> Option<(usize, usize, RedactKind)> {
+    let b = t.as_bytes();
+    let bad_neighbor = |c: u8| c.is_ascii_digit() || c.is_ascii_alphabetic() || c == b'.';
+    if byte_before(b, s, 1).is_some_and(bad_neighbor) || b.get(e).copied().is_some_and(bad_neighbor)
+    {
+        return None;
+    }
+    let digits: Vec<u8> = b[s..e].iter().copied().filter(u8::is_ascii_digit).collect();
+    (!digits.is_empty() && !all_same(&digits)).then_some((s, e, RedactKind::Phone))
 }
 
 /// ITU-T E.212 mobile country codes (sorted, for binary search).

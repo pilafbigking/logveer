@@ -18,9 +18,10 @@
 //! lines carry a prefix, a line without prefix is merged into the preceding
 //! prefixed entry.
 
+use crate::bundle::PreparedInput;
 use crate::drain::PreparedBatch;
 use crate::error::CoreError;
-use crate::models::{FileIndexMeta, IndexedLogFile, LogSource, Tags, Timestamps};
+use crate::models::{BundleMember, FileIndexMeta, IndexedLogFile, LogSource, Tags, Timestamps};
 use crate::timestamp::{
     ParsedPrefix, is_continuation_line, looks_like_exception_summary, parse_line_prefix,
 };
@@ -80,48 +81,68 @@ fn detect_kind(head: &[u8]) -> Kind {
     }
 }
 
-/// Index a file on disk. Detects `.gz` / `.zip` by magic bytes, not extension.
-/// For a `.zip` with several members, index the largest text member.
-///
-/// `meta.size_bytes` is the size of the indexed bytes (decompressed size for
-/// compressed inputs).
+/// Index a file or directory on disk. Detects `.gz`, `.zip`, `.tar`,
+/// `.tar.gz`/`.tgz`, or directory bundles automatically.
 pub fn index_path(
     path: &Path,
     opts: &IndexOptions,
     assigner: &mut dyn TemplateAssigner,
 ) -> Result<IndexedLogFile> {
-    let mut f = File::open(path)?;
-    let mut head = [0u8; 4];
-    let n = read_full(&mut f, &mut head)?;
-    let name = path.display().to_string();
-    match detect_kind(&head[..n]) {
-        Kind::Plain => {
-            f.seek(SeekFrom::Start(0))?;
+    let prep = crate::bundle::prepare_path(path)?;
+    index_prepared(prep, opts, assigner)
+}
+
+/// Index a [`PreparedInput`] produced by [`crate::bundle::prepare_path`].
+pub fn index_prepared(
+    p: PreparedInput,
+    opts: &IndexOptions,
+    assigner: &mut dyn TemplateAssigner,
+) -> Result<IndexedLogFile> {
+    let name = p.display_name;
+    let kind = p.container_kind;
+    let members = p.members;
+    let boundaries = p.member_byte_starts;
+    let mut indexed = match &p.source {
+        LogSource::File(_) | LogSource::Spool(_) => {
+            let disk = p.source.disk_path().expect("disk path");
+            let mut f = File::open(disk)?;
             let mut buf = vec![0u8; CHUNK.max(SAMPLE_BYTES)];
             let filled = read_full(&mut f, &mut buf)?;
             let eof = filled < buf.len();
-            if eof && filled <= PARALLEL_THRESHOLD {
+            if eof && filled <= PARALLEL_THRESHOLD && boundaries.is_empty() {
                 let mut rec = Recorder::new(opts, assigner);
                 let (size, lines) = index_slice_sequential(opts, &mut rec, &buf[..filled])?;
-                return Ok(rec.finish(name, size, lines, LogSource::File(path.to_path_buf())));
+                rec.finish(name, size, lines, p.source)
+            } else {
+                let prefixed_mode = detect_prefixed(&buf[..filled.min(SAMPLE_BYTES)]);
+                let mut rec = Recorder::new(opts, assigner);
+                let (size, lines) = index_file_parallel(
+                    opts,
+                    &mut rec,
+                    f,
+                    buf,
+                    filled,
+                    eof,
+                    prefixed_mode,
+                    &boundaries,
+                )?;
+                rec.finish(name, size, lines, p.source)
             }
-            let prefixed_mode = detect_prefixed(&buf[..filled.min(SAMPLE_BYTES)]);
+        }
+        LogSource::Memory(bytes) => {
             let mut rec = Recorder::new(opts, assigner);
-            let (size, lines) =
-                index_file_parallel(opts, &mut rec, f, buf, filled, eof, prefixed_mode)?;
-            Ok(rec.finish(name, size, lines, LogSource::File(path.to_path_buf())))
+            let (size, lines) = if bytes.len() <= PARALLEL_THRESHOLD && boundaries.is_empty() {
+                index_slice_sequential(opts, &mut rec, bytes)?
+            } else {
+                let prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
+                index_memory_parallel(opts, &mut rec, bytes, prefixed_mode, CHUNK, &boundaries)?
+            };
+            rec.finish(name, size, lines, p.source)
         }
-        Kind::Gzip => {
-            f.seek(SeekFrom::Start(0))?;
-            let bytes = gunzip(std::io::BufReader::new(f))?;
-            index_memory(name, Arc::new(bytes), opts, assigner)
-        }
-        Kind::Zip => {
-            f.seek(SeekFrom::Start(0))?;
-            let bytes = unzip_largest_text(std::io::BufReader::new(f))?;
-            index_memory(name, Arc::new(bytes), opts, assigner)
-        }
-    }
+    };
+    indexed.meta.container_kind = kind;
+    indexed.meta.members = members;
+    Ok(indexed)
 }
 
 /// A file's bytes when it has to be decompressed (`.gz` / `.zip`), so the
@@ -186,7 +207,7 @@ fn index_memory(
         index_slice_sequential(opts, &mut rec, &bytes)?
     } else {
         let prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
-        index_memory_parallel(opts, &mut rec, &bytes, prefixed_mode, CHUNK)?
+        index_memory_parallel(opts, &mut rec, &bytes, prefixed_mode, CHUNK, &[])?
     };
     Ok(rec.finish(name, size, lines, LogSource::Memory(bytes)))
 }
@@ -653,6 +674,8 @@ impl<'a> Recorder<'a> {
                 total_raw_lines,
                 start_timestamp_ms: first,
                 end_timestamp_ms: last,
+                container_kind: "memory".to_owned(),
+                members: Vec::<BundleMember>::new(),
             },
             source,
             entry_offsets: self.entry_offsets,
@@ -714,6 +737,7 @@ fn parse_chunk(
     opts: &IndexOptions,
     prefixed_mode: bool,
     drain_depth: Option<usize>,
+    boundaries: &[u64],
 ) -> Result<ParsedChunk> {
     let slice = chunk.bytes.as_slice();
     let mut sp = Splitter::new(opts);
@@ -727,9 +751,16 @@ fn parse_chunk(
     let mut handle_line = |line_start: usize, raw: &[u8]| -> Result<()> {
         let content_len = raw.strip_suffix(b"\r").unwrap_or(raw).len() as u64;
         let offset = chunk.base_offset + line_start as u64;
+        let is_boundary = !boundaries.is_empty() && boundaries.binary_search(&offset).is_ok();
         let text = clean_line(raw, &mut scratch);
         let p = parse_line_prefix(&text);
-        if !started_local && !guaranteed_fresh_entry(&text, &p, prefixed_mode) {
+        if is_boundary {
+            if started_local {
+                sp.flush()?;
+            }
+            started_local = true;
+            sp.push_parsed_line(offset, content_len, rel_line, &text, p)?;
+        } else if !started_local && !guaranteed_fresh_entry(&text, &p, prefixed_mode) {
             head_lines.push(PreParsedLine {
                 offset,
                 content_len,
@@ -778,6 +809,7 @@ fn run_parallel_chunks<F>(
     opts: &IndexOptions,
     rec: &mut Recorder<'_>,
     prefixed_mode: bool,
+    boundaries: &[u64],
     produce: F,
 ) -> Result<(u64, usize)>
 where
@@ -800,7 +832,7 @@ where
                 loop {
                     let job = work_rx.lock().map_or(None, |r| r.recv().ok());
                     let Some(chunk) = job else { break };
-                    let res = parse_chunk(chunk, opts, prefixed_mode, depth);
+                    let res = parse_chunk(chunk, opts, prefixed_mode, depth, boundaries);
                     if done_tx.send(res).is_err() {
                         break;
                     }
@@ -890,6 +922,7 @@ where
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn index_file_parallel(
     opts: &IndexOptions,
     rec: &mut Recorder<'_>,
@@ -898,8 +931,9 @@ fn index_file_parallel(
     mut filled: usize,
     mut eof: bool,
     prefixed_mode: bool,
+    boundaries: &[u64],
 ) -> Result<(u64, usize)> {
-    run_parallel_chunks(opts, rec, prefixed_mode, |emit| {
+    run_parallel_chunks(opts, rec, prefixed_mode, boundaries, |emit| {
         let mut seq = 0usize;
         let mut base: u64 = 0;
         loop {
@@ -946,9 +980,10 @@ fn index_memory_parallel(
     bytes: &Arc<Vec<u8>>,
     prefixed_mode: bool,
     chunk_size: usize,
+    boundaries: &[u64],
 ) -> Result<(u64, usize)> {
     let total = bytes.len();
-    run_parallel_chunks(opts, rec, prefixed_mode, |emit| {
+    run_parallel_chunks(opts, rec, prefixed_mode, boundaries, |emit| {
         let mut seq = 0usize;
         let mut start = 0usize;
         while start < total {
@@ -984,7 +1019,8 @@ fn index_bytes_with_chunk_size(
 ) -> Result<IndexedLogFile> {
     let mut rec = Recorder::new(opts, assigner);
     let prefixed_mode = detect_prefixed(&bytes[..bytes.len().min(SAMPLE_BYTES)]);
-    let (size, lines) = index_memory_parallel(opts, &mut rec, &bytes, prefixed_mode, chunk_size)?;
+    let (size, lines) =
+        index_memory_parallel(opts, &mut rec, &bytes, prefixed_mode, chunk_size, &[])?;
     Ok(rec.finish(name.to_owned(), size, lines, LogSource::Memory(bytes)))
 }
 
@@ -1015,7 +1051,8 @@ fn read_span(file: &IndexedLogFile, first: usize, last: usize) -> Result<(u64, V
             let e = usize::try_from(end).unwrap_or(usize::MAX).min(bytes.len());
             Ok((start, bytes[s..e].to_vec()))
         }
-        LogSource::File(path) => {
+        LogSource::File(_) | LogSource::Spool(_) => {
+            let path = file.source.disk_path().expect("disk path");
             let mut f = File::open(path)?;
             f.seek(SeekFrom::Start(start))?;
             let mut buf = vec![0u8; (end - start) as usize];

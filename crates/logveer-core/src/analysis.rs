@@ -6,6 +6,7 @@
 //! file is `n_good`. [`FileRef`] converts between the user-facing
 //! (side, index) form and that absolute index.
 
+use crate::bundle::{self, PreparedInput};
 use crate::diff_engine::{self, DiffConfig};
 use crate::drain::{Drain, DrainConfig};
 use crate::indexer::{self, IndexOptions};
@@ -85,7 +86,7 @@ pub enum FileRef {
     Bad,
 }
 
-/// Input for one file: a path on disk or in-memory bytes (clipboard).
+/// Input for one file: a path on disk, in-memory bytes, or a prepared bundle.
 pub enum Input {
     Path(PathBuf),
     /// Plain, `.gz` or `.zip` bytes.
@@ -98,6 +99,8 @@ pub enum Input {
         name: String,
         bytes: Arc<Vec<u8>>,
     },
+    /// Already prepared file, archive, or directory bundle.
+    Prepared(PreparedInput),
 }
 
 impl Input {
@@ -110,6 +113,7 @@ impl Input {
             Input::Path(p) => indexer::index_path(&p, o, assigner),
             Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, assigner),
             Input::Shared { name, bytes } => indexer::index_shared(&name, bytes, o, assigner),
+            Input::Prepared(p) => indexer::index_prepared(p, o, assigner),
         }
     }
 }
@@ -283,18 +287,13 @@ impl Analysis {
         let mut srcs = Vec::with_capacity(n_good + 1);
         for input in good.into_iter().chain(std::iter::once(bad)) {
             srcs.push(match input {
-                Input::Path(p) => match indexer::load(&p)? {
-                    None => Input::Path(p),
-                    Some(bytes) => Input::Shared {
-                        name: p.display().to_string(),
-                        bytes,
-                    },
-                },
+                Input::Path(p) => Input::Prepared(bundle::prepare_path(&p)?),
                 Input::Bytes { name, bytes } => Input::Shared {
                     name,
                     bytes: Arc::new(indexer::decompress(bytes)?),
                 },
                 shared @ Input::Shared { .. } => shared,
+                prep @ Input::Prepared(_) => prep,
             });
         }
         let copy = |i: &Input| match i {
@@ -303,6 +302,7 @@ impl Analysis {
                 name: name.clone(),
                 bytes: bytes.clone(),
             },
+            Input::Prepared(p) => Input::Prepared(p.clone()),
             Input::Bytes { .. } => unreachable!("decompressed above"),
         };
         let mut background: Vec<Input> = srcs.iter().map(copy).collect();
@@ -323,6 +323,7 @@ impl Analysis {
                         Input::Shared { name, bytes } => {
                             Ok(LineIndex::from_bytes(name, bytes.clone()))
                         }
+                        Input::Prepared(p) => LineIndex::from_prepared(p),
                         Input::Bytes { .. } => unreachable!("decompressed above"),
                     })
                 })
@@ -418,6 +419,7 @@ impl Analysis {
     pub fn diff(&self, cfg: &DiffConfig) -> DiffSummary {
         let t = Instant::now();
         let mut s = diff_engine::diff(self.good(), self.bad(), &self.drain, cfg);
+        s.member_pairs = bundle::pair_members(self.good(), self.bad());
         s.elapsed_ms = self.index_ms + t.elapsed().as_millis() as u64;
         s
     }

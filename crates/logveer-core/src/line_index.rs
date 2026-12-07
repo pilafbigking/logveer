@@ -11,9 +11,10 @@
 //! Memory: one byte offset per [`STRIDE`] lines.
 
 use crate::Result;
+use crate::bundle::PreparedInput;
 use crate::error::CoreError;
 use crate::indexer;
-use crate::models::LogSource;
+use crate::models::{BundleMember, LogSource};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -31,13 +32,22 @@ pub struct LineIndex {
     lines: usize,
     /// Byte offset of line `k * STRIDE + 1`.
     marks: Vec<u64>,
+    container_kind: String,
+    members: Vec<BundleMember>,
 }
 
 impl LineIndex {
-    /// Index a plain file on disk by streaming it. Compressed files need
-    /// their bytes first: see [`indexer::load`].
+    /// Index a plain file on disk by streaming it.
     pub fn from_file(path: &Path) -> Result<Self> {
-        let mut f = File::open(path)?;
+        Self::from_disk_source(
+            &path.display().to_string(),
+            path,
+            LogSource::File(path.to_path_buf()),
+        )
+    }
+
+    fn from_disk_source(name: &str, disk_path: &Path, source: LogSource) -> Result<Self> {
+        let mut f = File::open(disk_path)?;
         let mut buf = vec![0u8; CHUNK];
         let mut b = Builder::default();
         let mut base = 0u64;
@@ -49,11 +59,24 @@ impl LineIndex {
             b.feed(base, &buf[..n]);
             base += n as u64;
         }
-        Ok(b.finish(
-            path.display().to_string(),
-            base,
-            LogSource::File(path.to_path_buf()),
-        ))
+        Ok(b.finish(name.to_owned(), base, source))
+    }
+
+    /// Build a [`LineIndex`] from an already prepared input (plain file,
+    /// directory bundle, or archive).
+    pub fn from_prepared(p: &PreparedInput) -> Result<Self> {
+        let mut ix = match &p.source {
+            LogSource::File(path) => {
+                Self::from_disk_source(&p.display_name, path, p.source.clone())?
+            }
+            LogSource::Spool(s) => {
+                Self::from_disk_source(&p.display_name, s.path(), p.source.clone())?
+            }
+            LogSource::Memory(bytes) => Self::from_bytes(&p.display_name, bytes.clone()),
+        };
+        ix.container_kind = p.container_kind.clone();
+        ix.members = p.members.clone();
+        Ok(ix)
     }
 
     /// Index bytes already in memory (decompressed input, clipboard).
@@ -75,6 +98,12 @@ impl LineIndex {
     }
     pub fn source(&self) -> &LogSource {
         &self.source
+    }
+    pub fn container_kind(&self) -> &str {
+        &self.container_kind
+    }
+    pub fn members(&self) -> &[BundleMember] {
+        &self.members
     }
 
     /// Up to `limit` lines from 1-based line `first` on, cleaned.
@@ -112,7 +141,8 @@ impl LineIndex {
                     rest = next;
                 }
             }
-            LogSource::File(path) => {
+            LogSource::File(_) | LogSource::Spool(_) => {
+                let path = self.source.disk_path().expect("disk path");
                 let mut f = File::open(path)?;
                 f.seek(SeekFrom::Start(self.marks[k]))?;
                 let mut r = std::io::BufReader::with_capacity(1 << 16, f);
@@ -179,6 +209,8 @@ impl Builder {
             size,
             lines: self.lines,
             marks: self.marks,
+            container_kind: "file".to_owned(),
+            members: Vec::new(),
         }
     }
 }

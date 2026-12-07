@@ -124,9 +124,12 @@ fn zip_picks_largest_text_member() {
     ]);
     let dir = tempfile::tempdir().unwrap();
     let (f, _) = index_file(&write(dir.path(), "bundle.dat", &bytes));
-    check_sample(&f);
+    assert_eq!(f.meta.container_kind, "zip");
+    assert_eq!(f.meta.members.len(), 2);
+    assert_eq!(f.meta.total_raw_lines, 7);
+    assert_eq!(f.meta.total_entries, 5);
 
-    // Same through index_bytes.
+    // index_bytes keeps the single-largest-text-member path.
     let mut a = ExactAssigner::default();
     let f = index_bytes("clip", bytes, &IndexOptions::default(), &mut a).unwrap();
     check_sample(&f);

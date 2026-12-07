@@ -7,6 +7,7 @@ mod report;
 
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
 use logveer_core::diff_engine::DiffConfig;
+use logveer_core::hint::ProblemHint;
 use logveer_core::line_index::LineIndex;
 use logveer_core::redactor::{Redactor, RedactorConfig};
 use logveer_core::synth::{SynthSpec, generate};
@@ -19,7 +20,7 @@ const USAGE: &str = "\
 logveer — compare a bad log against good baselines
 
 USAGE:
-  logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--json [--all-lines]]
+  logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--hint TEXT] [--hint-time TIME] [--hint-window SECS] [--json [--all-lines]]
   logveer export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
   logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
@@ -45,8 +46,7 @@ apps otherwise dominates the result.
 --progress (diff, export, segments, lines): print to stderr when the files'
 lines are readable and how far the analysis is.
 
-Files may be plain text, .gz or .zip. Line numbers are 1-based and always
-refer to the original files.";
+Files may be plain text, .gz, .zip, .tar, .tar.gz/.tgz, or a directory.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -287,6 +287,22 @@ fn diff_config(a: &Args) -> Result<DiffConfig, String> {
             })
             .collect::<Result<_, _>>()?;
     }
+    let desc = a.one("--hint").unwrap_or_default();
+    let approx_time = a.one("--hint-time").unwrap_or_default();
+    let time_window_secs = a
+        .one("--hint-window")
+        .map(|v| {
+            v.parse::<u64>()
+                .map_err(|_| "--hint-window: not a number".to_owned())
+        })
+        .transpose()?;
+    if !desc.trim().is_empty() || !approx_time.trim().is_empty() {
+        cfg.hint = Some(ProblemHint {
+            description: desc,
+            approx_time,
+            time_window_secs,
+        });
+    }
     Ok(cfg)
 }
 
@@ -371,6 +387,29 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
         ),
         None => println!("\nNo divergence found."),
     }
+    if !s.order_anomalies.is_empty() {
+        println!("\nOrder inversions ({} total):", s.order_anomalies.len());
+        for o in s.order_anomalies.iter().take(top) {
+            println!(
+                "  bad lines {}-{} (good {}x reversed, bad {}x)\n      {}\n   -> {}",
+                bad.entry_raw_line_no[o.bad_entry_pair.0],
+                bad.entry_raw_line_no[o.bad_entry_pair.1],
+                o.good_count,
+                o.bad_count,
+                report::truncate(&o.from_pattern),
+                report::truncate(&o.to_pattern)
+            );
+        }
+    }
+    if !s.member_pairs.is_empty() {
+        println!("\nPaired bundle members ({}):", s.member_pairs.len());
+        for p in s.member_pairs.iter().take(12) {
+            println!(
+                "  good:{}:{} <-> {} (score {:.2}, {})",
+                p.good_file_idx, p.good_member, p.bad_member, p.score, p.reason
+            );
+        }
+    }
     if !s.items.is_empty() {
         println!(
             "\nDifferences ({} total, top {}):",
@@ -386,8 +425,13 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
             let line = t
                 .first_bad_entry
                 .map_or("-".to_owned(), |e| bad.entry_raw_line_no[e].to_string());
+            let hint_tag = if it.hint_reasons.is_empty() {
+                String::new()
+            } else {
+                format!(" [hint: {}]", it.hint_reasons.join(", "))
+            };
             println!(
-                "  {:>4}  {:<12} {:>6.1}  {:>9}  {:>7}  {:>8}  {}",
+                "  {:>4}  {:<12} {:>6.1}  {:>9}  {:>7}  {:>8}  {}{}",
                 t.template_id,
                 format!("{:?}", it.category),
                 it.severity_score,
@@ -397,7 +441,8 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
                 ),
                 t.bad_count,
                 line,
-                report::truncate(&t.pattern)
+                report::truncate(&t.pattern),
+                hint_tag
             );
             for d in &t.numeric_drifts {
                 println!(
@@ -419,6 +464,29 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
                 bad.entry_raw_line_no[t.bad_entry_pair.1],
                 report::truncate(&t.from_pattern),
                 report::truncate(&t.to_pattern)
+            );
+        }
+    }
+    if !s.order_anomalies.is_empty() {
+        println!("\nOrder inversions ({} total):", s.order_anomalies.len());
+        for o in s.order_anomalies.iter().take(top) {
+            println!(
+                "  bad lines {}-{} (good {}x reversed, bad {}x)\n      {}\n   -> {}",
+                bad.entry_raw_line_no[o.bad_entry_pair.0],
+                bad.entry_raw_line_no[o.bad_entry_pair.1],
+                o.good_count,
+                o.bad_count,
+                report::truncate(&o.from_pattern),
+                report::truncate(&o.to_pattern)
+            );
+        }
+    }
+    if !s.member_pairs.is_empty() {
+        println!("\nPaired bundle members ({}):", s.member_pairs.len());
+        for p in s.member_pairs.iter().take(12) {
+            println!(
+                "  good:{}:{} <-> {} (score {:.2}, {})",
+                p.good_file_idx, p.good_member, p.bad_member, p.score, p.reason
             );
         }
     }

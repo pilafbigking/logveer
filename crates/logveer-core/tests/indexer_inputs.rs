@@ -70,7 +70,11 @@ fn zip_picks_largest_member() {
         z.write_all(SAMPLE.as_bytes()).unwrap();
         z.finish().unwrap();
     }
-    check_sample(&index_file(&buf.into_inner(), "bundle.zip"));
+    let f = index_file(&buf.into_inner(), "bundle.zip");
+    assert_eq!(f.meta.container_kind, "zip");
+    assert_eq!(f.meta.members.len(), 2);
+    assert_eq!(f.meta.total_raw_lines, 7);
+    assert_eq!(f.meta.total_entries, 4);
 }
 
 #[test]

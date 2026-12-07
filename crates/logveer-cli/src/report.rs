@@ -87,12 +87,23 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
                 "bad_count": t.bad_count,
             });
             if let Some(e) = t.first_bad_entry {
-                v["first_bad_line"] = json!(bad.entry_raw_line_no[e]);
+                let raw_line = bad.entry_raw_line_no[e] as usize;
+                v["first_bad_line"] = json!(raw_line);
                 v["first_bad_text"] = json!(sc.s(&first_line(bad, e)));
+                if let Some((m, local)) = bad.meta.member_for_line(raw_line) {
+                    v["bad_member"] = json!({"path": sc.s(&m.rel_path), "line": local});
+                }
             } else if let Some((fi, e)) = t.first_good_entry {
                 let gf = &a.good()[fi];
-                v["first_good"] = json!(format!("good:{fi}:{}", gf.entry_raw_line_no[e]));
+                let raw_line = gf.entry_raw_line_no[e] as usize;
+                v["first_good"] = json!(format!("good:{fi}:{raw_line}"));
                 v["first_good_text"] = json!(sc.s(&first_line(gf, e)));
+                if let Some((m, local)) = gf.meta.member_for_line(raw_line) {
+                    v["good_member"] = json!({"path": sc.s(&m.rel_path), "line": local});
+                }
+            }
+            if !it.hint_reasons.is_empty() {
+                v["hint_reasons"] = json!(it.hint_reasons);
             }
             if !t.numeric_drifts.is_empty() {
                 v["numeric_drifts"] = json!(
@@ -126,18 +137,51 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
             })
         })
         .collect();
+    let order: Vec<Value> = s
+        .order_anomalies
+        .iter()
+        .take(top)
+        .map(|o| {
+            json!({
+                "from": sc.s(&truncate(&o.from_pattern)),
+                "to": sc.s(&truncate(&o.to_pattern)),
+                "module": o.module,
+                "good_count": o.good_count,
+                "bad_count": o.bad_count,
+                "bad_lines": [bad.entry_raw_line_no[o.bad_entry_pair.0], bad.entry_raw_line_no[o.bad_entry_pair.1]],
+            })
+        })
+        .collect();
+    let pairs: Vec<Value> = s
+        .member_pairs
+        .iter()
+        .map(|p| {
+            json!({
+                "good_file_idx": p.good_file_idx,
+                "good_member": sc.s(&p.good_member),
+                "bad_member": sc.s(&p.bad_member),
+                "good_start_line": p.good_start_line,
+                "bad_start_line": p.bad_start_line,
+                "score": p.score,
+                "reason": p.reason,
+            })
+        })
+        .collect();
     let mut out = json!({
         "files": {
-            "good": s.good_metas.iter().map(|m| json!({"path": sc.s(&m.path), "entries": m.total_entries, "lines": m.total_raw_lines})).collect::<Vec<_>>(),
-            "bad": {"path": sc.s(&s.bad_meta.path), "entries": s.bad_meta.total_entries, "lines": s.bad_meta.total_raw_lines},
+            "good": s.good_metas.iter().map(|m| json!({"path": sc.s(&m.path), "container_kind": m.container_kind, "members": m.members.len(), "entries": m.total_entries, "lines": m.total_raw_lines})).collect::<Vec<_>>(),
+            "bad": {"path": sc.s(&s.bad_meta.path), "container_kind": s.bad_meta.container_kind, "members": s.bad_meta.members.len(), "entries": s.bad_meta.total_entries, "lines": s.bad_meta.total_raw_lines},
         },
         "elapsed_ms": s.elapsed_ms,
         "templates": s.total_templates,
         "first_divergence": div,
+        "hint_focus_line": s.hint_focus_bad_entry.map(|e| bad.entry_raw_line_no[e]),
         "items_total": s.items.len(),
         "items": items,
         "timing_total": s.timing_anomalies.len(),
         "timing": timing,
+        "order_anomalies": order,
+        "member_pairs": pairs,
     });
     if let Some(app) = a.guessed_app() {
         out["guessed_app"] = json!(app);

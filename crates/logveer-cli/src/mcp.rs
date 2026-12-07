@@ -8,6 +8,7 @@
 use crate::report::{self, Scrub};
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
 use logveer_core::diff_engine::DiffConfig;
+use logveer_core::hint::ProblemHint;
 use logveer_core::redactor::{Redactor, RedactorConfig};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -71,6 +72,15 @@ fn paths_schema() -> Value {
 fn tools() -> Value {
     let mut diff = paths_schema();
     diff["top"] = json!({"type": "integer", "default": 20, "description": "Max differences and timing regressions returned."});
+    diff["hint"] = json!({
+        "type": "object",
+        "description": "Optional brief user problem description and approximate time to boost relevant anomalies.",
+        "properties": {
+            "description": {"type": "string"},
+            "approx_time": {"type": "string"},
+            "time_window_secs": {"type": "integer"}
+        }
+    });
     let mut seg = paths_schema();
     seg["source"] =
         json!({"type": "string", "default": "bad", "description": "\"bad\" or \"good:N\"."});
@@ -180,7 +190,8 @@ impl Server {
         let mut files = Vec::new();
         for p in good.iter().chain(std::iter::once(&bad)) {
             let m = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            files.push((p.clone(), m.len(), m.modified().ok()));
+            let len = if m.is_dir() { 0 } else { m.len() };
+            files.push((p.clone(), len, m.modified().ok()));
         }
         let key: Key = (files, filter.clone());
         let hit = matches!(&self.cached, Some((k, _)) if *k == key);
@@ -198,9 +209,17 @@ impl Server {
 
     fn diff_logs(&mut self, args: &Value) -> Result<Value, String> {
         let top = uint(args, "top", 20).min(200);
+        let hint: Option<ProblemHint> = match args.get("hint") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("hint: {e}"))?),
+        };
         let mut sc = scrub(args)?;
         let a = self.analysis(args)?;
-        let s = a.diff(&DiffConfig::default());
+        let cfg = DiffConfig {
+            hint,
+            ..DiffConfig::default()
+        };
+        let s = a.diff(&cfg);
         Ok(report::diff_report(a, &s, top, &mut sc))
     }
 

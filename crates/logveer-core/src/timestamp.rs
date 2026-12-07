@@ -54,9 +54,10 @@ pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
     let b = line.as_bytes();
     let parsed = match b.first() {
         Some(b'<') => parse_syslog(b),
-        Some(b'0'..=b'9') => parse_dated(b, 0),
+        Some(b'0'..=b'9') => parse_dated(b, 0).or_else(|| parse_clf_access(b)),
         Some(b'[') => parse_dated(b, 1),
         Some(b'A'..=b'Z') => parse_rfc3164_body(b, 0).or_else(|| parse_logcat_brief(b, 0)),
+        Some(_) => parse_clf_access(b),
         _ => None,
     };
     let mut p = parsed.unwrap_or_default();
@@ -337,12 +338,108 @@ fn parse_bsd_time(b: &[u8], pos: usize) -> Option<(i64, usize)> {
 // ---------------------------------------------------------------------------
 // Format parsers. Each returns None when the line does not match.
 
+/// Nginx / Apache CLF: `DD/Mon/YYYY:HH:MM:SS[.fff][ ±HHMM]`.
+/// Returns `(epoch_ms, end_before_closing_bracket)`.
+fn parse_clf_time(b: &[u8], pos: usize) -> Option<(i64, usize)> {
+    let d = digits(b, pos, 2)?;
+    if b.get(pos + 2) != Some(&b'/') {
+        return None;
+    }
+    let mon = b.get(pos + 3..pos + 6)?;
+    let mo = MONTHS.iter().position(|m| &m[..] == mon)? as u32 + 1;
+    if b.get(pos + 6) != Some(&b'/') {
+        return None;
+    }
+    let y = digits(b, pos + 7, 4)?;
+    if b.get(pos + 11) != Some(&b':') {
+        return None;
+    }
+    let (h, mi, s, ms, mut end) = parse_time(b, pos + 12)?;
+    let mut zone = 0i64;
+    if b.get(end) == Some(&b' ') {
+        let (z, z_end) = parse_zone(b, end + 1);
+        if z_end > end + 1 {
+            zone = z;
+            end = z_end;
+        }
+    }
+    Some((epoch_ms(y as i64, mo, d, h, mi, s, ms)? - zone, end))
+}
+
+/// Standard Nginx / Apache access log: `<host> <ident> <user> [DD/Mon/YYYY:HH:MM:SS +0900] ...`.
+fn parse_clf_access(b: &[u8]) -> Option<ParsedPrefix> {
+    let limit = b.len().min(96);
+    let open = memchr::memchr(b'[', &b[..limit])?;
+    if open == 0 || b[open - 1] != b' ' {
+        return None;
+    }
+    let (ts, end) = parse_clf_time(b, open + 1)?;
+    if b.get(end) != Some(&b']') {
+        return None;
+    }
+    let msg = skip_ws(b, end + 1);
+    Some(ParsedPrefix {
+        ts_ms: Some(ts),
+        pid: None,
+        tid: None,
+        module: None,
+        message_start: msg,
+    })
+}
+
+/// Unix epoch seconds (10 digits, optional `.frac`) or milliseconds (13 digits).
+fn parse_epoch(b: &[u8], pos: usize) -> Option<(i64, usize)> {
+    let mut end = pos;
+    while end < b.len() && b[end].is_ascii_digit() && end - pos < 14 {
+        end += 1;
+    }
+    let len = end - pos;
+    if len == 10 {
+        let secs: i64 = std::str::from_utf8(&b[pos..end]).ok()?.parse().ok()?;
+        if !(1_000_000_000..=4_102_444_800).contains(&secs) {
+            return None;
+        }
+        let mut ms = 0i64;
+        if b.get(end) == Some(&b'.') && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+            let f_start = end;
+            while end < b.len() && b[end].is_ascii_digit() && end - f_start < 9 {
+                if end - f_start < 3 {
+                    ms = ms * 10 + (b[end] - b'0') as i64;
+                }
+                end += 1;
+            }
+            for _ in (end - f_start)..3 {
+                ms *= 10;
+            }
+            if b.get(end).is_some_and(u8::is_ascii_digit) {
+                return None;
+            }
+        }
+        Some((secs * 1000 + ms, end))
+    } else if len == 13 && !b.get(end).is_some_and(u8::is_ascii_digit) {
+        let ms: i64 = std::str::from_utf8(&b[pos..end]).ok()?.parse().ok()?;
+        if !(1_000_000_000_000..=4_102_444_800_000).contains(&ms) {
+            return None;
+        }
+        Some((ms, end))
+    } else {
+        None
+    }
+}
+
 /// Lines that start with a date-time (optionally inside `[` `]`).
 fn parse_dated(b: &[u8], start: usize) -> Option<ParsedPrefix> {
     let (ts, mut pos, iso) = if let Some((ts, end)) = parse_iso(b, start) {
         (ts, end, true)
+    } else if let Some((ts, end)) = parse_month_day(b, start) {
+        (ts, end, false)
+    } else if start == 1
+        && let Some((ts, end)) = parse_clf_time(b, start)
+    {
+        (ts, end, false)
     } else {
-        let (ts, end) = parse_month_day(b, start)?;
+        let (ts, end) = parse_epoch(b, start)?;
         (ts, end, false)
     };
     if start == 1 {

@@ -7,9 +7,11 @@
 
 pub mod activation;
 pub mod analysis;
+pub mod bundle;
 pub mod diff_engine;
 pub mod drain;
 pub mod error;
+pub mod hint;
 pub mod indexer;
 pub mod license;
 pub mod line_index;

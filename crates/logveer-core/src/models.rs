@@ -6,8 +6,75 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Auto-cleaning temporary file on disk for large decompressed or merged
+/// bundles (> 16 MiB) so peak RSS stays bounded.
+#[derive(Debug)]
+pub struct TempSpool(PathBuf);
+
+static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl TempSpool {
+    /// Create a uniquely named temporary file in `std::env::temp_dir()`.
+    pub fn create() -> std::io::Result<(Self, std::fs::File)> {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("logveer-spool-{pid}-{seq}.tmp"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique temp spool path",
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempSpool {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// One file inside a folder or archive bundle, mapped into the merged stream.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BundleMember {
+    pub rel_path: String,
+    pub normalized_name: String,
+    /// 1-based inclusive start line in the merged stream.
+    pub start_line: usize,
+    pub line_count: usize,
+    pub size_bytes: u64,
+}
+
+/// Automatic pairing between a good bundle member and a bad bundle member.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleMemberPair {
+    pub good_file_idx: usize,
+    pub good_member: String,
+    pub bad_member: String,
+    pub good_start_line: usize,
+    pub bad_start_line: usize,
+    pub score: f32,
+    pub reason: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileIndexMeta {
@@ -17,6 +84,30 @@ pub struct FileIndexMeta {
     pub total_raw_lines: usize,
     pub start_timestamp_ms: Option<i64>,
     pub end_timestamp_ms: Option<i64>,
+    #[serde(default)]
+    pub container_kind: String,
+    #[serde(default)]
+    pub members: Vec<BundleMember>,
+}
+
+impl FileIndexMeta {
+    /// Locate the bundle member and 1-based local line number for a 1-based
+    /// merged raw line number.
+    pub fn member_for_line(&self, line_no: usize) -> Option<(&BundleMember, usize)> {
+        if self.members.is_empty() || line_no == 0 {
+            return None;
+        }
+        let idx = self
+            .members
+            .partition_point(|m| m.start_line <= line_no)
+            .checked_sub(1)?;
+        let m = &self.members[idx];
+        let local = line_no.saturating_sub(m.start_line) + 1;
+        if m.line_count > 0 && local > m.line_count {
+            return None;
+        }
+        Some((m, local))
+    }
 }
 
 /// Where the bytes of an indexed file live. `entry_offsets` point into these
@@ -25,8 +116,20 @@ pub struct FileIndexMeta {
 pub enum LogSource {
     /// Plain file on disk, read lazily by offset.
     File(PathBuf),
-    /// Bytes held in memory (clipboard text, decompressed archive, tests).
+    /// Bytes held in memory (clipboard text, small decompressed archive, tests).
     Memory(Arc<Vec<u8>>),
+    /// Large decompressed or merged stream spooled to a temporary disk file.
+    Spool(Arc<TempSpool>),
+}
+
+impl LogSource {
+    pub fn disk_path(&self) -> Option<&Path> {
+        match self {
+            LogSource::File(p) => Some(p.as_path()),
+            LogSource::Spool(s) => Some(s.path()),
+            LogSource::Memory(_) => None,
+        }
+    }
 }
 
 /// Per-entry arrays are kept compact (about 40 bytes per entry) because a
@@ -209,6 +312,21 @@ pub struct TemplateDiffItem {
     pub template: LogTemplate,
     pub category: DiffCategory,
     pub severity_score: f32,
+    #[serde(default)]
+    pub hint_reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderAnomaly {
+    pub from_template_id: u32,
+    pub to_template_id: u32,
+    pub from_pattern: String,
+    pub to_pattern: String,
+    pub module: Option<String>,
+    pub good_entry_pair: (usize, usize),
+    pub bad_entry_pair: (usize, usize),
+    pub good_count: u64,
+    pub bad_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +352,12 @@ pub struct DiffSummary {
     /// Sorted by `severity_score` descending.
     pub items: Vec<TemplateDiffItem>,
     pub timing_anomalies: Vec<TimingAnomaly>,
+    #[serde(default)]
+    pub order_anomalies: Vec<OrderAnomaly>,
+    #[serde(default)]
+    pub hint_focus_bad_entry: Option<usize>,
+    #[serde(default)]
+    pub member_pairs: Vec<BundleMemberPair>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

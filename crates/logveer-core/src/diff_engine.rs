@@ -30,9 +30,10 @@
 //! to the template categories.
 
 use crate::drain::{Drain, SlotStats};
+use crate::hint::{self, ProblemHint};
 use crate::models::{
     DiffCategory, DiffSummary, EntryRange, IndexedLogFile, LocalDiffResult, LogTemplate,
-    NumericDrift, TemplateDiffItem, TimingAnomaly,
+    NumericDrift, OrderAnomaly, TemplateDiffItem, TimingAnomaly,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -52,6 +53,8 @@ pub struct DiffConfig {
     pub timing_min_delta_ms: i64,
     /// Templates the user muted as noise.
     pub muted_templates: Vec<u32>,
+    /// Optional user problem description and approximate time.
+    pub hint: Option<ProblemHint>,
 }
 
 impl Default for DiffConfig {
@@ -63,12 +66,15 @@ impl Default for DiffConfig {
             timing_ratio: 3.0,
             timing_min_delta_ms: 50,
             muted_templates: Vec::new(),
+            hint: None,
         }
     }
 }
 
 /// Max timing anomalies reported.
 const MAX_TIMING: usize = 200;
+/// Max execution-order inversions reported.
+const MAX_ORDER: usize = 50;
 
 /// Diff one bad file against N good baselines. `good[i]` was indexed with
 /// `file_idx = i`, `bad` with `file_idx = good.len()`, all through `drain`.
@@ -100,6 +106,9 @@ pub fn diff(
         first_divergence_bad_entry: r.first_divergence,
         items: r.items,
         timing_anomalies: r.timing,
+        order_anomalies: r.order,
+        hint_focus_bad_entry: r.hint_focus,
+        member_pairs: Vec::new(),
     }
 }
 
@@ -156,11 +165,14 @@ struct TplCount {
     samples: Vec<usize>,
 }
 
+type SeqPairs = HashMap<(Option<String>, u32, u32), (u64, (usize, usize))>;
+
 struct Side {
     file_idx: usize,
     range: EntryRange,
     counts: HashMap<u32, TplCount>,
     pairs: HashMap<(u32, u32), PairAgg>,
+    seq_pairs: SeqPairs,
 }
 
 impl Side {
@@ -187,6 +199,11 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
     let mut counts: HashMap<u32, TplCount> = HashMap::new();
     let mut pairs: HashMap<(u32, u32), PairAgg> = HashMap::new();
     let mut prev: HashMap<Option<&str>, (u32, usize, i64)> = HashMap::new();
+    let mut seq_pairs: SeqPairs = HashMap::new();
+    let mut seq_prev: HashMap<Option<&str>, (u32, usize)> = HashMap::new();
+    let multi_member = file.meta.members.len() > 1;
+    let mut last_member: Option<&str> = None;
+
     for i in range.0..range.1 {
         let t = file.entry_templates[i];
         let c = counts.entry(t).or_insert_with(|| TplCount {
@@ -197,10 +214,32 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
         if c.samples.len() < max_samples {
             c.samples.push(i);
         }
+
+        if multi_member {
+            let cur_member = file
+                .meta
+                .member_for_line(file.line_no(i))
+                .map(|(m, _)| m.rel_path.as_str());
+            if cur_member != last_member {
+                prev.clear();
+                seq_prev.clear();
+                last_member = cur_member;
+            }
+        }
+
+        let module = file.entry_modules.get(i);
+        if let Some(&(pt, pe)) = seq_prev.get(&module) {
+            let key = (module.map(str::to_owned), pt, t);
+            seq_pairs
+                .entry(key)
+                .and_modify(|(cnt, _)| *cnt += 1)
+                .or_insert((1, (pe, i)));
+        }
+        seq_prev.insert(module, (t, i));
+
         let Some(ts) = file.entry_timestamps.get(i) else {
             continue;
         };
-        let module = file.entry_modules.get(i);
         if let Some(&(pt, pe, pts)) = prev.get(&module) {
             let d = ts - pts;
             if d >= 0 {
@@ -225,6 +264,7 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
         range,
         counts,
         pairs,
+        seq_pairs,
     }
 }
 
@@ -232,6 +272,8 @@ struct Analysis {
     items: Vec<TemplateDiffItem>,
     first_divergence: Option<usize>,
     timing: Vec<TimingAnomaly>,
+    order: Vec<OrderAnomaly>,
+    hint_focus: Option<usize>,
 }
 
 fn analyze(
@@ -368,6 +410,12 @@ fn analyze(
         });
     }
 
+    let active_hint = cfg.hint.as_ref().filter(|h| !h.is_empty());
+    let hint_target_ms =
+        active_hint.and_then(|h| hint::resolve_time_hint(&h.approx_time, bad_file));
+    let hint_focus = hint_target_ms.and_then(|t| hint::closest_entry_for_time(bad_file, t));
+    let hint_terms = active_hint.map(|h| hint::extract_hint_terms(&h.description));
+
     let first_divergence = first_div.or(spike_div);
     let mut items: Vec<TemplateDiffItem> = pending
         .into_iter()
@@ -379,10 +427,26 @@ fn analyze(
             if let (Some(d), Some(f)) = (first_divergence, p.template.first_bad_entry) {
                 s *= 1.0 + 1.0 / (1.0 + f.abs_diff(d) as f32 / 50.0);
             }
+            let hint_reasons = if let (Some(h), Some(terms)) = (active_hint, hint_terms.as_ref()) {
+                let (mul, reasons) = hint::score_item_hint(
+                    h,
+                    terms,
+                    hint_target_ms,
+                    p.template.template_id,
+                    &p.template.pattern,
+                    bad_file,
+                    &p.template.sample_bad_entries,
+                );
+                s *= mul;
+                reasons
+            } else {
+                Vec::new()
+            };
             TemplateDiffItem {
                 template: p.template,
                 category: p.category,
                 severity_score: s,
+                hint_reasons,
             }
         })
         .collect();
@@ -392,11 +456,40 @@ fn analyze(
             .then(a.template.template_id.cmp(&b.template.template_id))
     });
 
-    let timing = timing_anomalies(&goods, &bad, drain, cfg, &muted);
+    let mut timing = timing_anomalies(&goods, &bad, drain, cfg, &muted);
+    let mut order = order_anomalies(&goods, &bad, drain, &muted);
+    if let Some(target) = hint_target_ms {
+        let win = active_hint
+            .and_then(|h| h.time_window_secs)
+            .unwrap_or(60)
+            .max(5) as i64
+            * 1000;
+        let near = |e: usize| {
+            bad_file
+                .entry_timestamps
+                .get(e)
+                .is_some_and(|t| (t - target).abs() <= win)
+        };
+        timing.sort_by(|a, b| {
+            near(b.bad_entry_pair.1)
+                .cmp(&near(a.bad_entry_pair.1))
+                .then(b.ratio.total_cmp(&a.ratio))
+                .then(b.bad_delta_ms.cmp(&a.bad_delta_ms))
+        });
+        order.sort_by(|a, b| {
+            near(b.bad_entry_pair.0)
+                .cmp(&near(a.bad_entry_pair.0))
+                .then(b.bad_count.cmp(&a.bad_count))
+        });
+    }
+    let first_divergence =
+        first_divergence.or_else(|| order.iter().map(|o| o.bad_entry_pair.0).min());
     Analysis {
         items,
         first_divergence,
         timing,
+        order,
+        hint_focus,
     }
 }
 
@@ -528,6 +621,69 @@ fn timing_anomalies(
     out
 }
 
+fn order_anomalies(
+    goods: &[Side],
+    bad: &Side,
+    drain: &Drain,
+    muted: &BTreeSet<u32>,
+) -> Vec<OrderAnomaly> {
+    if goods.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for ((module, from, to), &(bad_count, bad_pair)) in &bad.seq_pairs {
+        if from == to || muted.contains(from) || muted.contains(to) {
+            continue;
+        }
+        // Strict inversion: in bad we saw `from -> to` and never `to -> from`,
+        // while in every good baseline `to -> from` occurred and `from -> to` never did.
+        if bad.seq_pairs.contains_key(&(module.clone(), *to, *from)) {
+            continue;
+        }
+        let mut good_count = 0u64;
+        let mut good_pair = (0usize, 0usize);
+        let mut ok = true;
+        for g in goods {
+            if g.seq_pairs.contains_key(&(module.clone(), *from, *to)) {
+                ok = false;
+                break;
+            }
+            if let Some(&(cnt, pair)) = g.seq_pairs.get(&(module.clone(), *to, *from)) {
+                good_count += cnt;
+                if good_pair == (0, 0) {
+                    good_pair = pair;
+                }
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok || good_count == 0 {
+            continue;
+        }
+        out.push(OrderAnomaly {
+            from_template_id: *from,
+            to_template_id: *to,
+            from_pattern: drain.template_pattern(*from).to_owned(),
+            to_pattern: drain.template_pattern(*to).to_owned(),
+            module: module.clone(),
+            good_entry_pair: good_pair,
+            bad_entry_pair: bad_pair,
+            good_count,
+            bad_count,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.bad_count
+            .cmp(&a.bad_count)
+            .then(a.bad_entry_pair.0.cmp(&b.bad_entry_pair.0))
+            .then(a.from_template_id.cmp(&b.from_template_id))
+            .then(a.to_template_id.cmp(&b.to_template_id))
+    });
+    out.truncate(MAX_ORDER);
+    out
+}
+
 fn looks_like_error(pattern: &str) -> bool {
     const WORDS: &[&str] = &[
         "error",
@@ -552,7 +708,71 @@ fn looks_like_error(pattern: &str) -> bool {
         "unreachable",
     ];
     let p = pattern.to_ascii_lowercase();
-    WORDS.iter().any(|w| p.contains(w))
+    if WORDS.iter().any(|w| p.contains(w)) {
+        return true;
+    }
+    let toks: Vec<&str> = p.split_ascii_whitespace().collect();
+    for (i, &tok) in toks.iter().enumerate() {
+        if tok
+            .trim_matches(|c: char| "\"',;()[]".contains(c))
+            .starts_with("http/")
+            && let Some(next) = toks.get(i + 1)
+        {
+            let code = next.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+            if let Ok(n) = code.parse::<u16>()
+                && (400..=599).contains(&n)
+            {
+                return true;
+            }
+        }
+        if let Some((k, v)) = tok.split_once('=') {
+            let v = v.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+            if matches!(
+                k,
+                "http"
+                    | "http_status"
+                    | "http_code"
+                    | "status"
+                    | "status_code"
+                    | "statuscode"
+                    | "resp_code"
+                    | "response_code"
+            ) {
+                if let Ok(n) = v.parse::<u16>()
+                    && (400..=599).contains(&n)
+                {
+                    return true;
+                }
+            } else if matches!(
+                k,
+                "rc" | "ret"
+                    | "retval"
+                    | "code"
+                    | "err"
+                    | "errno"
+                    | "errcode"
+                    | "error_code"
+                    | "exit"
+                    | "exitcode"
+                    | "exit_code"
+                    | "result_code"
+            ) {
+                if let Ok(n) = v.parse::<i32>()
+                    && n != 0
+                    && !(100..=399).contains(&n)
+                {
+                    return true;
+                }
+                if let Some(hex) = v.strip_prefix("0x")
+                    && let Ok(n) = u32::from_str_radix(hex, 16)
+                    && n != 0
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

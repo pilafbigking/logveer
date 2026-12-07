@@ -123,10 +123,16 @@ struct Cluster {
     stats: Vec<Vec<SlotStats>>,
 }
 
+/// Max exact masked-token fingerprints cached in `Drain::exact`.
+const EXACT_CAP: usize = 250_000;
+
 pub struct Drain {
     pub config: DrainConfig,
     clusters: Vec<Cluster>,
     leaves: HashMap<u64, Vec<u32>, FxBuild>,
+    /// Exact masked-token fingerprint -> template id, so high-cardinality
+    /// leaves past `max_children` still match identical shapes deterministically.
+    exact: HashMap<(u64, u64), u32, FxBuild>,
     /// Token buffer reused across calls (empty between calls).
     tok_buf: Vec<MTok<'static>>,
     /// Scratch for single-message `assign`.
@@ -146,6 +152,7 @@ impl Drain {
             config,
             clusters: Vec::new(),
             leaves: HashMap::default(),
+            exact: HashMap::default(),
             tok_buf: Vec::new(),
             one: PreparedBatch::default(),
         }
@@ -196,18 +203,49 @@ fn leaf_key(depth: usize, toks: &[MTok<'_>]) -> u64 {
     h.finish()
 }
 
-fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<f32> {
+/// 128-bit fingerprint of masked tokens (forward + reverse), used by `Drain::exact`.
+fn exact_fingerprint(toks: &[MTok<'_>]) -> (u64, u64) {
+    let mut h1 = FxBuild.build_hasher();
+    let mut h2 = FxBuild.build_hasher();
+    h1.write_usize(toks.len());
+    h2.write_usize(toks.len() ^ 0x9e37_79b9_7f4a_7c15);
+    let feed = |h: &mut crate::models::FxHasher, t: &MTok<'_>| {
+        match t {
+            MTok::Lit(s) => {
+                h.write_u8(1);
+                h.write(s.as_bytes());
+            }
+            MTok::Wild => h.write_u8(2),
+            MTok::KeyWild(k) => {
+                h.write_u8(3);
+                h.write(k.as_bytes());
+            }
+        }
+        h.write_u8(0xff);
+    };
+    for t in toks {
+        feed(&mut h1, t);
+    }
+    for t in toks.iter().rev() {
+        feed(&mut h2, t);
+    }
+    (h1.finish(), h2.finish())
+}
+
+/// Returns `(similarity, exact_non_wild_matches)`.
+fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<(f32, usize)> {
     if tpl.len() != msg.len() {
         return None;
     }
     if tpl.is_empty() {
-        return Some(1.0);
+        return Some((1.0, 0));
     }
     // Positions that are variables on both sides (timestamps, node ids in a
     // header the prefix parser did not strip) say nothing about whether two
     // messages are alike: leave them out, or a long variable header makes
     // every message with the same few words look 50 % similar.
     let mut same = 0usize;
+    let mut exact_non_wild = 0usize;
     let mut counted = 0usize;
     for (t, m) in tpl.iter().zip(msg) {
         if matches!((t, m), (TTok::Wild, MTok::Wild)) {
@@ -223,14 +261,17 @@ fn similarity(tpl: &[TTok], msg: &[MTok<'_>]) -> Option<f32> {
         };
         if agree {
             same += 1;
+            if !matches!(t, TTok::Wild) {
+                exact_non_wild += 1;
+            }
         } else if is_status_word(t) || is_status_mtok(m) {
             return None;
         }
     }
     if counted == 0 {
-        return Some(1.0);
+        return Some((1.0, 0));
     }
-    Some(same as f32 / counted as f32)
+    Some((same as f32 / counted as f32, exact_non_wild))
 }
 
 fn merge_into(tpl: &mut [TTok], msg: &[MTok<'_>]) -> bool {
@@ -308,6 +349,7 @@ enum PTok {
 struct PMsg {
     toks: (usize, usize),
     key: u64,
+    exact_fp: (u64, u64),
     nums: (usize, usize),
 }
 
@@ -340,15 +382,17 @@ impl PreparedBatch {
         }
         let mut next = shaped.iter().peekable();
         let mut toks: Vec<MTok<'_>> = recycle(std::mem::take(&mut self.tok_buf));
-        toks.extend(
-            raw.iter()
-                .enumerate()
-                .map(|(i, t)| match next.next_if(|(j, _)| *j == i) {
-                    Some((_, o)) => mask(o),
-                    None => mask(t),
-                }),
-        );
+        toks.extend(raw.iter().enumerate().map(|(i, t)| {
+            if let Some((_, o)) = next.next_if(|(j, _)| *j == i) {
+                mask(o)
+            } else if i > 0 && is_http_protocol(raw[i - 1]) && is_http_status_lit(t) {
+                MTok::Lit(t)
+            } else {
+                mask(t)
+            }
+        }));
         let key = leaf_key(depth, &toks);
+        let exact_fp = exact_fingerprint(&toks);
 
         // Numbers in variable positions, for the per-slot statistics.
         let n0 = self.nums.len();
@@ -391,6 +435,7 @@ impl PreparedBatch {
         self.msgs.push(PMsg {
             toks: (t0, self.toks.len()),
             key,
+            exact_fp,
             nums: (n0, self.nums.len()),
         });
         drop(next);
@@ -412,20 +457,25 @@ impl Drain {
         }));
         let key = m.key;
 
-        let mut best: Option<(u32, f32)> = None;
-        if let Some(ids) = self.leaves.get(&key) {
+        let mut best: Option<(u32, f32, usize)> = None;
+        if let Some(&id) = self.exact.get(&m.exact_fp)
+            && similarity(&self.clusters[id as usize].tokens, &toks)
+                .is_some_and(|(s, _)| s >= 1.0 - f32::EPSILON)
+        {
+            best = Some((id, 1.0, toks.len()));
+        } else if let Some(ids) = self.leaves.get(&key) {
             for &id in ids.iter().take(self.config.max_children) {
-                if let Some(s) = similarity(&self.clusters[id as usize].tokens, &toks)
+                if let Some((s, exact_nw)) = similarity(&self.clusters[id as usize].tokens, &toks)
                     && s >= self.config.sim_threshold
-                    && best.is_none_or(|(_, b)| s > b)
+                    && best.is_none_or(|(_, bs, bnw)| s > bs || (s == bs && exact_nw > bnw))
                 {
-                    best = Some((id, s));
+                    best = Some((id, s, exact_nw));
                 }
             }
         }
 
         let id = match best {
-            Some((id, _)) => {
+            Some((id, _, _)) => {
                 let c = &mut self.clusters[id as usize];
                 if merge_into(&mut c.tokens, &toks) {
                     c.pattern = render(&c.tokens);
@@ -452,6 +502,9 @@ impl Drain {
                 id
             }
         };
+        if self.exact.len() < EXACT_CAP {
+            self.exact.entry(m.exact_fp).or_insert(id);
+        }
 
         // Numeric stats per token position.
         let c = &mut self.clusters[id as usize];
@@ -498,9 +551,62 @@ fn key_of(tok: &str) -> Option<&str> {
     .then_some(k)
 }
 
+fn is_code_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "rc" | "ret"
+            | "retval"
+            | "code"
+            | "err"
+            | "errno"
+            | "errcode"
+            | "error_code"
+            | "exit"
+            | "exitcode"
+            | "exit_code"
+            | "status"
+            | "status_code"
+            | "statuscode"
+            | "http"
+            | "http_status"
+            | "http_code"
+            | "resp_code"
+            | "response_code"
+            | "result_code"
+    )
+}
+
+fn is_short_code_value(v: &str) -> bool {
+    let t = v.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+    if t.is_empty() {
+        return false;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return (1..=8).contains(&hex.len()) && hex.bytes().all(|c| c.is_ascii_hexdigit());
+    }
+    let digits = t.strip_prefix('-').unwrap_or(t);
+    (1..=5).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn is_http_protocol(tok: &str) -> bool {
+    let t = tok.trim_matches(|c: char| "\"',;()[]".contains(c));
+    t.starts_with("HTTP/")
+}
+
+fn is_http_status_lit(tok: &str) -> bool {
+    let t = tok.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+    t.len() == 3
+        && t.bytes().all(|c| c.is_ascii_digit())
+        && (100..=599).contains(&t.parse::<u16>().unwrap_or(0))
+}
+
 fn mask(tok: &str) -> MTok<'_> {
     if let Some(k) = key_of(tok) {
         let v = &tok[k.len() + 1..];
+        if is_code_key(k) && is_short_code_value(v) {
+            return MTok::Lit(tok);
+        }
         if is_variable(v) {
             return MTok::KeyWild(k);
         }
@@ -804,20 +910,25 @@ fn word_is_status(w: &str) -> bool {
     STATUS_WORDS.contains(&lower.as_str())
 }
 
+fn is_status_literal(s: &str) -> bool {
+    word_is_status(s)
+        || is_http_status_lit(s)
+        || key_of(s).is_some_and(|k| {
+            let v = &s[k.len() + 1..];
+            word_is_status(v) || (is_code_key(k) && is_short_code_value(v))
+        })
+}
+
 fn is_status_word(t: &TTok) -> bool {
     match t {
-        TTok::Lit(s) => {
-            word_is_status(s) || key_of(s).is_some_and(|k| word_is_status(&s[k.len() + 1..]))
-        }
+        TTok::Lit(s) => is_status_literal(s),
         _ => false,
     }
 }
 
 fn is_status_mtok(m: &MTok<'_>) -> bool {
     match m {
-        MTok::Lit(s) => {
-            word_is_status(s) || key_of(s).is_some_and(|k| word_is_status(&s[k.len() + 1..]))
-        }
+        MTok::Lit(s) => is_status_literal(s),
         _ => false,
     }
 }
