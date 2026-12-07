@@ -1163,8 +1163,29 @@ fn parse_generic_tail(b: &[u8], pos: usize) -> ParsedPrefix {
                 p = skip_ws(b, p);
             }
             Some(b'-') if b.get(p + 1) == Some(&b' ') => {
-                // Python logging: `- name - LEVEL - msg`.
                 let rest = &b[p + 2..];
+                // Log4j / Zookeeper: `- INFO  [main:Class@101] - msg`.
+                let lead_lvl = rest.iter().take_while(|c| c.is_ascii_uppercase()).count();
+                if lead_lvl > 0
+                    && is_level(&rest[..lead_lvl])
+                    && matches!(rest.get(lead_lvl), Some(b' ' | b'\t'))
+                {
+                    p = skip_ws(b, p + 2 + lead_lvl);
+                    if b.get(p) == Some(&b'[')
+                        && let Some(close) = b[p + 1..].iter().take(80).position(|&c| c == b']')
+                    {
+                        let trimmed = b[p + 1..p + 1 + close].trim_ascii();
+                        if !trimmed.is_empty() && out.module.is_none() {
+                            out.module = Some(String::from_utf8_lossy(trimmed).into_owned());
+                        }
+                        p = skip_ws(b, p + 2 + close);
+                    }
+                    if b.get(p) == Some(&b'-') && b.get(p + 1) == Some(&b' ') {
+                        p = skip_ws(b, p + 2);
+                    }
+                    break;
+                }
+                // Python logging: `- name - LEVEL - msg`.
                 let Some(i) = memchr::memmem::find(rest, b" - ") else {
                     break;
                 };
@@ -1443,6 +1464,13 @@ mod tests {
         let mg = r#"{"t":{"$date":"2021-03-22T21:21:20.349+00:00"},"s":"I","c":"STORAGE","msg":"ok"}"#;
         let pmg = parse_line_prefix(mg);
         assert_eq!(pmg.ts_ms, Some(ms(2021, 3, 22, 21, 21, 20, 349)));
+
+        // 6. Zookeeper / Log4j `- LEVEL [module] - msg`
+        let zk = "2015-07-29 17:41:41,536 - INFO  [main:QuorumPeerConfig@101] - Reading configuration";
+        let pzk = parse_line_prefix(zk);
+        assert_eq!(pzk.ts_ms, Some(ms(2015, 7, 29, 17, 41, 41, 536)));
+        assert_eq!(pzk.module.as_deref(), Some("main:QuorumPeerConfig@101"));
+        assert_eq!(msg(zk, &pzk), "Reading configuration");
     }
 
     #[test]

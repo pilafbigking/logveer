@@ -946,13 +946,43 @@ fn is_common_http_status(tok: &str) -> bool {
     )
 }
 
+/// Base64 / nanoid / opaque alphanumeric IDs under explicit `*.uuid` / `*.id`
+/// keys (e.g. Elasticsearch `cluster.uuid=sh0FdC0tRUGgzD6U7OsO3g` or GCP
+/// `insertId=yonau3dc2zi`) whose digit ratio is below 40%.
+fn is_opaque_id_kv(k: &str, v: &str) -> bool {
+    let kl = k.to_ascii_lowercase();
+    let is_id_field = kl.ends_with("uuid")
+        || kl.ends_with("guid")
+        || kl.ends_with(".id")
+        || kl.ends_with("_id")
+        || matches!(
+            kl.as_str(),
+            "insertid" | "requestid" | "traceid" | "spanid" | "correlationid" | "auditid"
+        );
+    if !is_id_field {
+        return false;
+    }
+    let t = v.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+    if t.len() < 8
+        || !t
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+' | b'='))
+    {
+        return false;
+    }
+    let has_digit = t.bytes().any(|c| c.is_ascii_digit());
+    let has_upper = t.bytes().any(|c| c.is_ascii_uppercase());
+    let has_lower = t.bytes().any(|c| c.is_ascii_lowercase());
+    has_digit || (has_upper && has_lower)
+}
+
 fn mask(tok: &str) -> MTok<'_> {
     if let Some(k) = key_of(tok) {
         let v = &tok[k.len() + 1..];
         if is_code_key(k) && is_short_code_value(v) {
             return MTok::Lit(tok);
         }
-        if is_variable(v) {
+        if is_variable(v) || is_opaque_id_kv(k, v) {
             return MTok::KeyWild(k);
         }
         return MTok::Lit(tok);
@@ -1590,5 +1620,19 @@ mod tests {
         let h2 = dr.assign(0, "host node-153 ready");
         assert_eq!(h1, h2);
         assert_eq!(dr.template_pattern(h1), "host node-<*> ready");
+
+        let es1 = dr.assign(
+            0,
+            "cluster.uuid=sh0FdC0tRUGgzD6U7OsO3g node.id=rsRsMdvhREeQqLkk3twtqA event.action=ok",
+        );
+        let es2 = dr.assign(
+            1,
+            "cluster.uuid=aB1cD2eF3gH4iJ5kL6mN7o node.id=zY9xW8vU7tS6rQ5pO4nM3l event.action=ok",
+        );
+        assert_eq!(es1, es2);
+        assert_eq!(
+            dr.template_pattern(es1),
+            "cluster.uuid=<*> node.id=<*> event.action=ok"
+        );
     }
 }
