@@ -927,7 +927,19 @@ fn shape(tok: &str) -> Cow<'_, str> {
             i += 1;
         }
         if b[start..i].iter().any(u8::is_ascii_digit) && is_variable(&tok[start..i]) {
-            out.push_str(&tok[done..start]);
+            // Absorb a leading `-` on signed numeric IDs after a separator
+            // (e.g. `blk_-1012693624914027144` -> `blk_<*>`), while keeping
+            // host/id delimiters like `node-246` -> `node-<*>`.
+            let rep_start = if b[start].is_ascii_digit()
+                && start >= 2
+                && b[start - 1] == b'-'
+                && !b[start - 2].is_ascii_alphanumeric()
+            {
+                start - 1
+            } else {
+                start
+            };
+            out.push_str(&tok[done..rep_start]);
             out.push_str("<*>");
             done = i;
         }
@@ -1467,5 +1479,16 @@ mod tests {
         let q1 = dr.assign(0, "query failed SQLSTATE=40001");
         let q2 = dr.assign(0, "query failed SQLSTATE=23505");
         assert_ne!(q1, q2, "SQLSTATE codes must stay distinct");
+
+        let b_neg = dr.assign(0, "Served block blk_-1012693624914027144 to 10.0.0.1");
+        let b_pos = dr.assign(0, "Served block blk_1012693624914027144 to 10.0.0.2");
+        assert_eq!(
+            b_neg, b_pos,
+            "negative and positive block IDs should share template"
+        );
+        let h1 = dr.assign(0, "host node-246 ready");
+        let h2 = dr.assign(0, "host node-153 ready");
+        assert_eq!(h1, h2);
+        assert_eq!(dr.template_pattern(h1), "host node-<*> ready");
     }
 }

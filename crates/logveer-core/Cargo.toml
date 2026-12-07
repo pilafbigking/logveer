@@ -21,6 +21,8 @@ tar.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true
 evtx.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
 
 [dev-dependencies]
 # Integration tests in tests/ use the testutil helpers.

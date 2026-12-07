@@ -118,9 +118,209 @@ impl Write for SpoolWriter {
     }
 }
 
-/// Heuristic: a member is text when its first 8 KiB has no NUL byte.
+/// Heuristic: a member is text when its first 8 KiB has a UTF-16 BOM or no NUL byte.
 pub fn looks_text(head: &[u8]) -> bool {
-    memchr::memchr(0, head).is_none()
+    is_utf16_bom(head).is_some() || memchr::memchr(0, head).is_none()
+}
+
+fn is_utf16_bom(head: &[u8]) -> Option<(&'static encoding_rs::Encoding, usize)> {
+    if head.starts_with(&[0xff, 0xfe]) && !head.starts_with(&[0xff, 0xfe, 0x00, 0x00]) {
+        Some((encoding_rs::UTF_16LE, 2))
+    } else if head.starts_with(&[0xfe, 0xff]) {
+        Some((encoding_rs::UTF_16BE, 2))
+    } else {
+        None
+    }
+}
+
+fn has_bare_cr(buf: &[u8]) -> bool {
+    let limit = if buf.len() == 8192 {
+        buf.len() - 1
+    } else {
+        buf.len()
+    };
+    let mut i = 0;
+    while let Some(rel) = memchr::memchr(b'\r', &buf[i..limit]) {
+        let pos = i + rel;
+        if buf.get(pos + 1) != Some(&b'\n') {
+            return true;
+        }
+        i = pos + 2;
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+enum TextNorm {
+    None,
+    BareCr,
+    Transcode(&'static encoding_rs::Encoding, usize),
+}
+
+fn detect_text_norm(head: &[u8]) -> Option<TextNorm> {
+    if head.is_empty() {
+        return Some(TextNorm::None);
+    }
+    if let Some((enc, skip)) = is_utf16_bom(head) {
+        return Some(TextNorm::Transcode(enc, skip));
+    }
+    if memchr::memchr(0, head).is_some() {
+        return None;
+    }
+    let valid_utf8 = match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() && head.len() == 8192,
+    };
+    if valid_utf8 {
+        return Some(if has_bare_cr(head) {
+            TextNorm::BareCr
+        } else {
+            TextNorm::None
+        });
+    }
+    let ctrl = head
+        .iter()
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x1b))
+        .count();
+    if ctrl * 20 >= head.len() {
+        return Some(TextNorm::None);
+    }
+    let mut det = chardetng::EncodingDetector::new();
+    det.feed(head, head.len() < 8192);
+    let enc = det.guess(None, true);
+    let is_cjk = std::ptr::eq(enc, encoding_rs::GB18030)
+        || std::ptr::eq(enc, encoding_rs::GBK)
+        || std::ptr::eq(enc, encoding_rs::SHIFT_JIS)
+        || std::ptr::eq(enc, encoding_rs::EUC_JP)
+        || std::ptr::eq(enc, encoding_rs::EUC_KR)
+        || std::ptr::eq(enc, encoding_rs::BIG5);
+    if !is_cjk {
+        return Some(TextNorm::None);
+    }
+    let mut dec = enc.new_decoder_without_bom_handling();
+    let mut tmp = String::with_capacity(head.len() * 2);
+    let (_, _, had_errors) = dec.decode_to_string(head, &mut tmp, head.len() < 8192);
+    if had_errors {
+        Some(TextNorm::None)
+    } else {
+        Some(TextNorm::Transcode(enc, 0))
+    }
+}
+
+fn write_cr_normalized(buf: &[u8], prev_cr: &mut bool, sw: &mut SpoolWriter) -> Result<()> {
+    let mut pos = 0;
+    if *prev_cr {
+        *prev_cr = false;
+        if buf.first() == Some(&b'\n') {
+            pos = 1;
+        }
+    }
+    while let Some(rel) = memchr::memchr(b'\r', &buf[pos..]) {
+        let cr = pos + rel;
+        sw.write_bytes(&buf[pos..cr])?;
+        sw.write_bytes(b"\n")?;
+        if buf.get(cr + 1) == Some(&b'\n') {
+            pos = cr + 2;
+        } else if cr + 1 == buf.len() {
+            *prev_cr = true;
+            pos = buf.len();
+        } else {
+            pos = cr + 1;
+        }
+    }
+    if pos < buf.len() {
+        sw.write_bytes(&buf[pos..])?;
+    }
+    Ok(())
+}
+
+fn stream_normalize_text(
+    head: &[u8],
+    mut reader: impl Read,
+    norm: TextNorm,
+    sw: &mut SpoolWriter,
+) -> Result<u64> {
+    let before = sw.total_bytes;
+    let mut buf = [0u8; 64 << 10];
+    match norm {
+        TextNorm::None => {
+            sw.write_bytes(head)?;
+            loop {
+                let k = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(k) => k,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                sw.write_bytes(&buf[..k])?;
+            }
+        }
+        TextNorm::BareCr => {
+            let mut prev_cr = false;
+            write_cr_normalized(head, &mut prev_cr, sw)?;
+            loop {
+                let k = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(k) => k,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                write_cr_normalized(&buf[..k], &mut prev_cr, sw)?;
+            }
+        }
+        TextNorm::Transcode(enc, skip) => {
+            let mut dec = enc.new_decoder_without_bom_handling();
+            let mut out = String::with_capacity(128 << 10);
+            let mut prev_cr = false;
+            let mut decode_chunk =
+                |mut slice: &[u8], last: bool, sw: &mut SpoolWriter| -> Result<()> {
+                    loop {
+                        let (res, read, _) = dec.decode_to_string(slice, &mut out, last);
+                        if !out.is_empty() {
+                            write_cr_normalized(out.as_bytes(), &mut prev_cr, sw)?;
+                            out.clear();
+                        }
+                        slice = &slice[read..];
+                        match res {
+                            encoding_rs::CoderResult::InputEmpty => break,
+                            encoding_rs::CoderResult::OutputFull => {}
+                        }
+                    }
+                    Ok(())
+                };
+            let first = head.get(skip..).unwrap_or(&[]);
+            decode_chunk(first, false, sw)?;
+            loop {
+                let k = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(k) => k,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                decode_chunk(&buf[..k], false, sw)?;
+            }
+            decode_chunk(&[], true, sw)?;
+        }
+    }
+    Ok(sw.total_bytes - before)
+}
+
+fn spool_head_and_reader(head: &[u8], mut reader: impl Read) -> Result<TempSpool> {
+    let (spool, file) = TempSpool::create()?;
+    let mut w = BufWriter::with_capacity(256 << 10, file);
+    w.write_all(head)?;
+    let mut buf = [0u8; 64 << 10];
+    loop {
+        let k = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        w.write_all(&buf[..k])?;
+    }
+    w.flush()?;
+    Ok(spool)
 }
 
 fn read_some(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
@@ -236,11 +436,12 @@ fn is_tar_header(buf: &[u8], path: &Path) -> bool {
     sum == stored
 }
 
-/// Copy a possibly-gzipped member stream into `SpoolWriter`, returning
-/// `Ok(Some(bytes_written))` if text, or `Ok(None)` if binary.
+/// Copy/decode a member stream into `SpoolWriter`, returning
+/// `Ok(Some(bytes_written))` if handled (text or supported binary), or `Ok(None)` if binary.
 fn copy_member_stream(
     mut reader: impl Read,
     rel_path: &str,
+    decoders: &[DecoderRule],
     sw: &mut SpoolWriter,
 ) -> Result<Option<u64>> {
     let mut head = [0u8; 8192];
@@ -248,6 +449,27 @@ fn copy_member_stream(
     if n == 0 {
         return Ok(Some(0));
     }
+    let rel_p = Path::new(rel_path);
+    if let Some(rule) = decoder::find_matching_rule(rel_p, decoders) {
+        let spool = spool_head_and_reader(&head[..n], reader)?;
+        let w = decoder::run_external_decoder(rule, spool.path(), &mut *sw)?;
+        sw.ensure_trailing_newline(w)?;
+        return Ok(Some(w));
+    }
+    if decoder::is_evtx_magic(&head[..n]) || decoder::is_evtx_path(rel_p) {
+        let spool = spool_head_and_reader(&head[..n], reader)?;
+        let f = File::open(spool.path())?;
+        let w = decoder::decode_evtx_reader(BufReader::new(f), &mut *sw)?;
+        sw.ensure_trailing_newline(w)?;
+        return Ok(Some(w));
+    }
+    if decoder::is_journal_magic(&head[..n]) || decoder::is_journal_path(rel_p) {
+        let spool = spool_head_and_reader(&head[..n], reader)?;
+        let w = decoder::decode_journal(spool.path(), &mut *sw)?;
+        sw.ensure_trailing_newline(w)?;
+        return Ok(Some(w));
+    }
+
     let is_gz = (n >= 2 && head[0] == 0x1f && head[1] == 0x8b)
         || rel_path.to_ascii_lowercase().ends_with(".gz");
     if is_gz && n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
@@ -258,42 +480,25 @@ fn copy_member_stream(
         if m == 0 {
             return Ok(Some(0));
         }
-        if !looks_text(&inner_head[..m]) {
+        if decoder::is_evtx_magic(&inner_head[..m]) {
+            let spool = spool_head_and_reader(&inner_head[..m], gz)?;
+            let f = File::open(spool.path())?;
+            let w = decoder::decode_evtx_reader(BufReader::new(f), &mut *sw)?;
+            sw.ensure_trailing_newline(w)?;
+            return Ok(Some(w));
+        }
+        let Some(norm) = detect_text_norm(&inner_head[..m]) else {
             return Ok(None);
-        }
-        let mut written = m as u64;
-        sw.write_bytes(&inner_head[..m])?;
-        let mut buf = [0u8; 64 << 10];
-        loop {
-            let k = gz
-                .read(&mut buf)
-                .map_err(|e| CoreError::Archive(format!("gzip member {rel_path}: {e}")))?;
-            if k == 0 {
-                break;
-            }
-            sw.write_bytes(&buf[..k])?;
-            written += k as u64;
-        }
+        };
+        let written = stream_normalize_text(&inner_head[..m], gz, norm, sw)?;
         sw.ensure_trailing_newline(written)?;
         return Ok(Some(written));
     }
 
-    if !looks_text(&head[..n]) {
+    let Some(norm) = detect_text_norm(&head[..n]) else {
         return Ok(None);
-    }
-    let mut written = n as u64;
-    sw.write_bytes(&head[..n])?;
-    let mut buf = [0u8; 64 << 10];
-    loop {
-        let k = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(k) => k,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.into()),
-        };
-        sw.write_bytes(&buf[..k])?;
-        written += k as u64;
-    }
+    };
+    let written = stream_normalize_text(&head[..n], reader, norm, sw)?;
     sw.ensure_trailing_newline(written)?;
     Ok(Some(written))
 }
@@ -448,7 +653,7 @@ pub fn prepare_path_with_options(
     }
 
     let mut f = File::open(path)?;
-    let mut head = [0u8; 512];
+    let mut head = [0u8; 8192];
     let n = read_some(&mut f, &mut head)?;
     f.seek(SeekFrom::Start(0))?;
 
@@ -465,17 +670,18 @@ pub fn prepare_path_with_options(
                 "tar.gz",
                 &display_name,
                 threshold,
+                decoders,
             );
         }
         return prepare_single_gzip(BufReader::new(f2), &display_name, threshold);
     }
 
     if (n >= 4 && &head[..4] == b"PK\x03\x04") || (n >= 4 && &head[..4] == b"PK\x05\x06") {
-        return prepare_zip(BufReader::new(f), &display_name, threshold);
+        return prepare_zip(BufReader::new(f), &display_name, threshold, decoders);
     }
 
-    if is_tar_header(&head[..n], path) {
-        return prepare_tar(BufReader::new(f), "tar", &display_name, threshold);
+    if is_tar_header(&head[..n.min(512)], path) {
+        return prepare_tar(BufReader::new(f), "tar", &display_name, threshold, decoders);
     }
 
     if decoder::is_evtx_magic(&head[..n]) || decoder::is_evtx_path(path) {
@@ -506,6 +712,23 @@ pub fn prepare_path_with_options(
         });
     }
 
+    if let Some(norm) = detect_text_norm(&head[..n])
+        && !matches!(norm, TextNorm::None)
+    {
+        f.seek(SeekFrom::Start(n as u64))?;
+        let mut sw = SpoolWriter::new(threshold);
+        let written = stream_normalize_text(&head[..n], BufReader::new(f), norm, &mut sw)?;
+        sw.ensure_trailing_newline(written)?;
+        let (source, _, _) = sw.finish()?;
+        return Ok(PreparedInput {
+            display_name,
+            container_kind: "file".to_owned(),
+            source,
+            members: Vec::new(),
+            member_byte_starts: Vec::new(),
+        });
+    }
+
     Ok(PreparedInput {
         display_name,
         container_kind: "file".to_owned(),
@@ -522,15 +745,19 @@ fn prepare_single_gzip(
 ) -> Result<PreparedInput> {
     let mut sw = SpoolWriter::new(threshold);
     let mut gz = MultiGzDecoder::new(r);
-    let mut buf = [0u8; 64 << 10];
-    loop {
-        let k = gz
-            .read(&mut buf)
-            .map_err(|e| CoreError::Archive(format!("gzip: {e}")))?;
-        if k == 0 {
-            break;
+    let mut head = [0u8; 8192];
+    let n = read_some(&mut gz, &mut head).map_err(|e| CoreError::Archive(format!("gzip: {e}")))?;
+    if n > 0 {
+        if decoder::is_evtx_magic(&head[..n]) {
+            let spool = spool_head_and_reader(&head[..n], gz)?;
+            let f = File::open(spool.path())?;
+            let w = decoder::decode_evtx_reader(BufReader::new(f), &mut sw)?;
+            sw.ensure_trailing_newline(w)?;
+        } else {
+            let norm = detect_text_norm(&head[..n]).unwrap_or(TextNorm::None);
+            let w = stream_normalize_text(&head[..n], gz, norm, &mut sw)?;
+            sw.ensure_trailing_newline(w)?;
         }
-        sw.write_bytes(&buf[..k])?;
     }
     let (source, _, _) = sw.finish()?;
     Ok(PreparedInput {
@@ -607,7 +834,7 @@ fn prepare_directory(
             w
         } else {
             let f = File::open(&p)?;
-            let Some(w) = copy_member_stream(BufReader::new(f), &rel, &mut sw)? else {
+            let Some(w) = copy_member_stream(BufReader::new(f), &rel, decoders, &mut sw)? else {
                 continue;
             };
             w
@@ -648,6 +875,7 @@ fn prepare_zip<R: Read + Seek>(
     r: R,
     display_name: &str,
     threshold: usize,
+    decoders: &[DecoderRule],
 ) -> Result<PreparedInput> {
     let arch_err = |e: zip::result::ZipError| CoreError::Archive(format!("zip: {e}"));
     let mut zip = zip::ZipArchive::new(r).map_err(arch_err)?;
@@ -656,7 +884,7 @@ fn prepare_zip<R: Read + Seek>(
         let m = zip.by_index_raw(i).map_err(arch_err)?;
         if m.is_file() {
             let rel = m.name().replace('\\', "/");
-            if !should_skip_rel_path(&rel, &[]) {
+            if !should_skip_rel_path(&rel, decoders) {
                 items.push((rel, i));
             }
         }
@@ -678,7 +906,7 @@ fn prepare_zip<R: Read + Seek>(
         let m = zip.by_index(idx).map_err(arch_err)?;
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
-        let Some(written) = copy_member_stream(m, &rel, &mut sw)? else {
+        let Some(written) = copy_member_stream(m, &rel, decoders, &mut sw)? else {
             continue;
         };
         let line_count = if written == 0 {
@@ -718,6 +946,7 @@ fn prepare_tar<R: Read>(
     kind: &str,
     display_name: &str,
     threshold: usize,
+    decoders: &[DecoderRule],
 ) -> Result<PreparedInput> {
     let mut ar = tar::Archive::new(r);
     let entries = ar
@@ -747,12 +976,12 @@ fn prepare_tar<R: Read>(
             .map_err(|e| CoreError::Archive(format!("{kind}: {e}")))?
             .to_string_lossy()
             .replace('\\', "/");
-        if should_skip_rel_path(&rel, &[]) {
+        if should_skip_rel_path(&rel, decoders) {
             continue;
         }
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
-        let Some(written) = copy_member_stream(entry, &rel, &mut sw)? else {
+        let Some(written) = copy_member_stream(entry, &rel, decoders, &mut sw)? else {
             continue;
         };
         let line_count = if written == 0 {
@@ -920,5 +1149,114 @@ mod tests {
         assert!(path.exists());
         drop(src);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn normalizes_utf16_gbk_shiftjis_and_bare_cr() {
+        let dir = tempfile::tempdir().unwrap();
+        let line1 = "2026-12-07 10:00:00 INFO ok\n";
+        let line2 = "2026-12-07 10:00:01 ERROR 数据库连接超时\n";
+        let sample = format!("{line1}{line2}");
+
+        // UTF-16LE with BOM
+        let mut u16le = vec![0xffu8, 0xfe];
+        for u in sample.encode_utf16() {
+            u16le.extend_from_slice(&u.to_le_bytes());
+        }
+        let p_le = dir.path().join("u16le.log");
+        std::fs::write(&p_le, &u16le).unwrap();
+        let prep_le = prepare_path(&p_le).unwrap();
+        let LogSource::Memory(m_le) = prep_le.source else {
+            panic!("expected memory");
+        };
+        assert_eq!(std::str::from_utf8(&m_le).unwrap(), sample);
+
+        // UTF-16BE with BOM
+        let mut u16be = vec![0xfeu8, 0xff];
+        for u in sample.encode_utf16() {
+            u16be.extend_from_slice(&u.to_be_bytes());
+        }
+        let p_be = dir.path().join("u16be.log");
+        std::fs::write(&p_be, &u16be).unwrap();
+        let prep_be = prepare_path(&p_be).unwrap();
+        let LogSource::Memory(m_be) = prep_be.source else {
+            panic!("expected memory");
+        };
+        assert_eq!(std::str::from_utf8(&m_be).unwrap(), sample);
+
+        // Bare \r
+        let p_cr = dir.path().join("cr.log");
+        std::fs::write(&p_cr, b"line1\rline2\r\nline3\r").unwrap();
+        let prep_cr = prepare_path(&p_cr).unwrap();
+        let LogSource::Memory(m_cr) = prep_cr.source else {
+            panic!("expected memory");
+        };
+        assert_eq!(std::str::from_utf8(&m_cr).unwrap(), "line1\nline2\nline3\n");
+
+        // GBK & Shift-JIS
+        let gbk_src = sample.repeat(10);
+        let (gbk_bytes, _, _) = encoding_rs::GBK.encode(&gbk_src);
+        let p_gbk = dir.path().join("gbk.log");
+        std::fs::write(&p_gbk, &*gbk_bytes).unwrap();
+        let prep_gbk = prepare_path(&p_gbk).unwrap();
+        let LogSource::Memory(m_gbk) = prep_gbk.source else {
+            panic!("expected memory");
+        };
+        let s_gbk = std::str::from_utf8(&m_gbk).unwrap();
+        assert!(s_gbk.contains("数据库连接超时"));
+
+        let ja_sample = "2026-12-07 10:00:00 INFO ユーザー認証成功\n".repeat(10);
+        let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode(&ja_sample);
+        let p_sjis = dir.path().join("sjis.log");
+        std::fs::write(&p_sjis, &*sjis_bytes).unwrap();
+        let prep_sjis = prepare_path(&p_sjis).unwrap();
+        let LogSource::Memory(m_sjis) = prep_sjis.source else {
+            panic!("expected memory");
+        };
+        let s_sjis = std::str::from_utf8(&m_sjis).unwrap();
+        assert!(s_sjis.contains("ユーザー認証成功"));
+    }
+
+    #[test]
+    fn decodes_evtx_inside_zip_and_targz() {
+        let evtx_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("bench");
+        // Build minimal zip & tar.gz with a text file and a stub .evtx-named binary check:
+        // verify copy_member_stream attempts evtx decoding rather than skipping .evtx silently.
+        let _ = evtx_fixture;
+        let dir = tempfile::tempdir().unwrap();
+        let zip_p = dir.path().join("mix.zip");
+        {
+            let f = File::create(&zip_p).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("a.log", opts).unwrap();
+            z.write_all(b"2026-12-07 10:00:00 INFO ok\n").unwrap();
+            z.start_file("sub/b.evtx", opts).unwrap();
+            z.write_all(b"ElfFile\x00not_a_full_evtx").unwrap();
+            z.finish().unwrap();
+        }
+        // Invalid evtx inside zip should surface an evtx decode error rather than
+        // silently skipping sub/b.evtx.
+        assert!(prepare_path(&zip_p).is_err());
+
+        let tgz_p = dir.path().join("mix.tar.gz");
+        {
+            let f = File::create(&tgz_p).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+            let mut tb = tar::Builder::new(enc);
+            let data = b"ElfFile\x00not_a_full_evtx";
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            tb.append_data(&mut hdr, "sub/b.evtx", &data[..]).unwrap();
+            tb.finish().unwrap();
+        }
+        assert!(prepare_path(&tgz_p).is_err());
     }
 }

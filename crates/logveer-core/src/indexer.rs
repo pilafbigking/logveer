@@ -272,9 +272,9 @@ fn gunzip(r: impl Read) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Heuristic: a member is text when its first 8 KiB has no NUL byte.
+/// Heuristic: a member is text when its first 8 KiB has no NUL byte or has a UTF-16 BOM.
 fn looks_text(head: &[u8]) -> bool {
-    memchr::memchr(0, head).is_none()
+    crate::bundle::looks_text(head)
 }
 
 fn unzip_largest_text<R: Read + Seek>(r: R) -> Result<Vec<u8>> {
@@ -323,8 +323,9 @@ fn detect_prefixed(sample: &[u8]) -> bool {
     prefixed > 0 && prefixed * 10 >= heads * 3
 }
 
-/// Remove the trailing `\r`, strip ANSI sequences and decode lossily.
+/// Remove a leading UTF-8 BOM, trailing `\r`, strip ANSI sequences and decode lossily.
 pub(crate) fn clean_line<'a>(raw: &'a [u8], scratch: &'a mut Vec<u8>) -> Cow<'a, str> {
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
     let bytes: &[u8] = if memchr::memchr(0x1b, raw).is_some() {
         strip_ansi(raw, scratch);
@@ -1513,5 +1514,19 @@ mod tests {
         assert_eq!(f.meta.total_entries, 100);
         let tid = f.entry_templates[0];
         assert_eq!(f.template_index[&tid].len(), LOW_MEM_TEMPLATE_CAP);
+    }
+
+    #[test]
+    fn utf8_bom_on_line1_still_parses_timestamp() {
+        let raw =
+            b"\xef\xbb\xbf2026-12-07T10:00:00Z INFO started\n2026-12-07T10:00:05Z INFO done\n";
+        let mut dr = crate::drain::Drain::new(crate::drain::DrainConfig::default());
+        let f = index_bytes("bom.log", raw.to_vec(), &IndexOptions::default(), &mut dr).unwrap();
+        assert_eq!(f.meta.total_entries, 2);
+        assert!(f.entry_timestamps.get(0).is_some());
+        assert_eq!(
+            f.entry_timestamps.get(1).unwrap() - f.entry_timestamps.get(0).unwrap(),
+            5_000
+        );
     }
 }

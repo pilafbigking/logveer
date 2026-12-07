@@ -334,7 +334,7 @@ fn analyze(
                 8.0 + 0.3 * (1.0 + bad_count as f32).ln(),
             )
         } else if bad_count == 0 && good_count > 0 {
-            if coverage * 2 > goods.len() {
+            if coverage * 3 >= goods.len() * 2 {
                 (DiffCategory::OnlyInGood, 6.0 * coverage as f32 / n as f32)
             } else {
                 continue;
@@ -426,6 +426,25 @@ fn analyze(
                 || p.min_good_first <= reached_limit
                 || looks_like_milestone(&p.template.pattern)
         });
+    }
+
+    // Also suppress singleton OnlyInGood floods occurring well after the first
+    // divergence even when the bad run is longer (e.g. a boot-looping or
+    // divergent branch where the good run continued printing unique paths).
+    if let Some(div) = first_div {
+        let oig_count = pending
+            .iter()
+            .filter(|p| p.category == DiffCategory::OnlyInGood)
+            .count();
+        if oig_count > 200 {
+            let flood_limit = div.saturating_add(200);
+            pending.retain(|p| {
+                p.category != DiffCategory::OnlyInGood
+                    || p.template.good_count > n
+                    || p.min_good_first <= flood_limit
+                    || looks_like_milestone(&p.template.pattern)
+            });
+        }
     }
 
     let active_hint = cfg.hint.as_ref().filter(|h| !h.is_empty());
@@ -1274,6 +1293,75 @@ mod tests {
             s_ok.items.is_empty(),
             "normal jitter flagged: {:?}",
             s_ok.items
+        );
+    }
+
+    #[test]
+    fn five_baselines_require_four_for_only_in_good_and_suppress_post_div_flood() {
+        let mut d = drain();
+        let mut gs = Vec::new();
+        for fi in 0..5 {
+            let mut rows = normal_flow(0, 1, 10);
+            if fi < 3 {
+                rows.push((
+                    Some(500),
+                    Some("dfs".into()),
+                    "optional three of five".into(),
+                ));
+            }
+            if fi < 4 {
+                rows.push((Some(600), Some("dfs".into()), "core four of five".into()));
+            }
+            gs.push(file(&mut d, fi, &rows));
+        }
+        let b = file(&mut d, 5, &normal_flow(0, 1, 10));
+        let s = diff(&gs, &b, &d, &DiffConfig::default());
+        let pats: Vec<_> = s
+            .items
+            .iter()
+            .map(|i| i.template.pattern.as_str())
+            .collect();
+        assert!(!pats.contains(&"optional three of five"), "{pats:?}");
+        assert!(pats.contains(&"core four of five"), "{pats:?}");
+
+        // Post-divergence singleton OnlyInGood flood even when bad is longer than good.
+        let mut d2 = drain();
+        let mut g_rows = Vec::new();
+        for i in 0..300 {
+            g_rows.push((Some(i), Some("ci".into()), format!("step {i}")));
+        }
+        for i in 0..250 {
+            g_rows.push((
+                Some(400 + i),
+                Some("ci".into()),
+                format!("unique_doc_{}", (b'a' + (i % 26) as u8) as char)
+                    + &format!("_part_{}", (b'a' + ((i / 26) % 26) as u8) as char),
+            ));
+        }
+        let mut b_rows = Vec::new();
+        for i in 0..40 {
+            b_rows.push((Some(i), Some("ci".into()), format!("step {i}")));
+        }
+        for i in 0..500 {
+            b_rows.push((
+                Some(100 + i),
+                Some("ci".into()),
+                "FATAL: boot loop error".into(),
+            ));
+        }
+        let gf = file(&mut d2, 0, &g_rows);
+        let bf = file(&mut d2, 1, &b_rows);
+        let s2 = diff(&[gf], &bf, &d2, &DiffConfig::default());
+        let oig_cnt = s2
+            .items
+            .iter()
+            .filter(|i| i.category == DiffCategory::OnlyInGood)
+            .count();
+        assert!(oig_cnt <= 20, "OnlyInGood flood not suppressed: {oig_cnt}");
+        assert!(
+            s2.items
+                .iter()
+                .any(|i| i.template.pattern.contains("FATAL: boot loop error"))
         );
     }
 }
