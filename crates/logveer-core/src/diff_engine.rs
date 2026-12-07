@@ -302,6 +302,7 @@ fn analyze(
         template: LogTemplate,
         category: DiffCategory,
         base: f32,
+        min_good_first: usize,
     }
     let mut pending: Vec<Pending> = Vec::new();
     let mut first_div: Option<usize> = None;
@@ -379,8 +380,10 @@ fn analyze(
 
         let mut sample_good = Vec::new();
         let mut first_good = None;
+        let mut min_good_first = usize::MAX;
         for g in &goods {
             if let Some(c) = g.counts.get(&t) {
+                min_good_first = min_good_first.min(c.first);
                 if first_good.is_none() {
                     first_good = Some((g.file_idx, c.first));
                 }
@@ -407,6 +410,21 @@ fn analyze(
             },
             category,
             base,
+            min_good_first,
+        });
+    }
+
+    // When the bad run aborted far earlier than the baselines after hitting a
+    // divergence, suppress tail templates that only appear past the point where
+    // the bad run stopped (unless they are concise lifecycle milestones).
+    let mean_good_entries = goods.iter().map(|g| g.entries()).sum::<usize>() as f64 / n as f64;
+    if first_div.is_some() && bad.entries() > 0 && (bad.entries() as f64) * 3.0 < mean_good_entries
+    {
+        let reached_limit = bad.entries() + (bad.entries() / 10).min(200);
+        pending.retain(|p| {
+            p.category != DiffCategory::OnlyInGood
+                || p.min_good_first <= reached_limit
+                || looks_like_milestone(&p.template.pattern)
         });
     }
 
@@ -556,12 +574,22 @@ fn numeric_drifts(
         let range = g.max - g.min;
         let few_and_varied = g.count <= FEW_VALUES && range > 0.0;
         // Few values spread wider than their own mean are ids (object
-        // hashes), not measurements, and never drift.
+        // hashes), not measurements, and never drift. Tightly clustered
+        // baselines (spread <= 20% of mean, bad >= 3x spread outside) are real
+        // shifts even with <= 5 baseline samples.
+        let margin = (bm - g.max).max(g.min - bm);
+        let tight_baseline = g.count >= 3 && range <= 0.20 * gm.abs() && margin >= 3.0 * range;
+        let tight_moderate =
+            g.count >= 3 && range > 0.0 && range <= 0.15 * gm.abs() && margin >= 3.5 * range;
+        let eff_ratio = if tight_moderate {
+            ratio.min(0.35)
+        } else {
+            ratio
+        };
         let far = !few_and_varied
-            || (drift.abs() >= 2.0 * ratio
-                && (bm - g.max).max(g.min - bm) >= range
-                && range <= gm.abs());
-        if drift.abs() > ratio && outside && far {
+            || tight_baseline
+            || (drift.abs() >= 2.0 * ratio && margin >= range && range <= gm.abs());
+        if drift.abs() > eff_ratio && outside && far {
             out.push(NumericDrift {
                 slot_index: pos,
                 good_mean: gm,
@@ -703,6 +731,26 @@ fn order_anomalies(
     });
     out.truncate(MAX_ORDER);
     out
+}
+
+fn looks_like_milestone(pattern: &str) -> bool {
+    if pattern.len() > 120 {
+        return false;
+    }
+    const WORDS: &[&str] = &[
+        "ready",
+        "completed",
+        "finished",
+        "succeeded",
+        "booted",
+        "listening",
+        "shutdown",
+        "stopped",
+    ];
+    pattern
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| WORDS.contains(&w))
 }
 
 fn looks_like_error(pattern: &str) -> bool {
@@ -1133,5 +1181,99 @@ mod tests {
                 it.category, it.severity_score, it.template.pattern
             );
         }
+    }
+
+    #[test]
+    fn early_abort_suppresses_unreached_tail_only_in_good_but_keeps_milestones() {
+        let mut d = drain();
+        let mut good_rows = Vec::new();
+        for i in 0..300 {
+            good_rows.push((
+                Some(i as i64 * 10),
+                Some("app".into()),
+                format!("init step {i}"),
+            ));
+        }
+        // Unreached tail items (including repeated ones and non-milestone substrings
+        // like `awaitSetupComplete`) far past where bad aborts (entry 50)
+        for w in ["alpha", "beta", "gamma", "delta", "epsilon"] {
+            for _ in 0..4 {
+                good_rows.push((
+                    Some(5000),
+                    Some("app".into()),
+                    format!("tail_{w} extra_{w} module_{w}"),
+                ));
+            }
+        }
+        good_rows.push((
+            Some(5500),
+            Some("app".into()),
+            "awaitSetupComplete set to false".into(),
+        ));
+        good_rows.push((Some(9000), Some("app".into()), "system ready".into()));
+
+        let mut bad_rows = Vec::new();
+        for i in 0..50 {
+            bad_rows.push((
+                Some(i as i64 * 10),
+                Some("app".into()),
+                format!("init step {i}"),
+            ));
+        }
+        bad_rows.push((Some(600), Some("app".into()), "FATAL: crash at init".into()));
+
+        let g = file(&mut d, 0, &good_rows);
+        let b = file(&mut d, 1, &bad_rows);
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        let pats: Vec<_> = s
+            .items
+            .iter()
+            .map(|i| i.template.pattern.as_str())
+            .collect();
+        assert!(pats.contains(&"FATAL: crash at init"));
+        assert!(
+            pats.contains(&"system ready"),
+            "milestone must be preserved: {pats:?}"
+        );
+        assert!(
+            !pats.iter().any(|p| p.contains("tail_")),
+            "unreached tail noise should be suppressed: {pats:?}"
+        );
+        assert!(
+            !pats.iter().any(|p| p.contains("awaitSetupComplete")),
+            "substring non-milestone in tail should be suppressed: {pats:?}"
+        );
+    }
+
+    #[test]
+    fn tight_baseline_detects_moderate_numeric_drift() {
+        let mut d = drain();
+        let mk = |secs: f64| {
+            vec![(
+                Some(0),
+                Some("nova".into()),
+                format!("Took {secs:.2} seconds to build instance"),
+            )]
+        };
+        let g0 = file(&mut d, 0, &mk(20.92));
+        let g1 = file(&mut d, 1, &mk(21.02));
+        let g2 = file(&mut d, 2, &mk(22.86));
+        // +40.4% shift on a tight 9% baseline spread: must detect.
+        let b_slow = file(&mut d, 3, &mk(30.32));
+        let s = diff(&[g0, g1, g2], &b_slow, &d, &DiffConfig::default());
+        assert_eq!(s.items.len(), 1);
+        assert_eq!(s.items[0].category, DiffCategory::NumericDrift);
+
+        // +10% normal jitter: must not flag.
+        let g0 = file(&mut d, 0, &mk(20.92));
+        let g1 = file(&mut d, 1, &mk(21.02));
+        let g2 = file(&mut d, 2, &mk(22.86));
+        let b_ok = file(&mut d, 3, &mk(23.50));
+        let s_ok = diff(&[g0, g1, g2], &b_ok, &d, &DiffConfig::default());
+        assert!(
+            s_ok.items.is_empty(),
+            "normal jitter flagged: {:?}",
+            s_ok.items
+        );
     }
 }

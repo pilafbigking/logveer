@@ -57,7 +57,8 @@ pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
         Some(b'{') => parse_json_prefix(line),
         Some(b'0'..=b'9') => parse_dated(b, 0)
             .or_else(|| parse_clf_access(b))
-            .or_else(|| parse_source_prefixed(b)),
+            .or_else(|| parse_source_prefixed(b))
+            .or_else(|| parse_embedded_epoch(b)),
         Some(b'[') => parse_dated(b, 1).or_else(|| parse_source_prefixed(b)),
         Some(b'A'..=b'Z') => parse_rfc3164_body(b, 0)
             .or_else(|| parse_logcat_brief(b, 0))
@@ -303,10 +304,10 @@ fn parse_iso(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     Some((epoch_ms(y as i64, mo, d, h, mi, s, ms)? - zone, end))
 }
 
-/// logcat `MM-DD HH:MM:SS.mmm` (no year). Returns (ms, end).
+/// logcat `MM-DD HH:MM:SS.mmm` or Proxifier `MM.DD HH:MM:SS` (no year). Returns (ms, end).
 fn parse_month_day(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     let mo = digits(b, pos, 2)?;
-    if b.get(pos + 2) != Some(&b'-') {
+    if !matches!(b.get(pos + 2), Some(b'-' | b'.')) {
         return None;
     }
     let d = digits(b, pos + 3, 2)?;
@@ -315,6 +316,117 @@ fn parse_month_day(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     }
     let (h, mi, s, ms, end) = parse_time(b, pos + 6)?;
     Some((epoch_ms(DEFAULT_YEAR, mo, d, h, mi, s, ms)?, end))
+}
+
+/// 2-digit year `YY/MM/DD HH:MM:SS[.fff]` or `YY-MM-DD HH:MM:SS[.fff]` (e.g. Spark).
+fn parse_short_year_date(b: &[u8], pos: usize) -> Option<(i64, usize)> {
+    let yy = digits(b, pos, 2)?;
+    let sep = *b.get(pos + 2)?;
+    if sep != b'/' && sep != b'-' {
+        return None;
+    }
+    let mo = digits(b, pos + 3, 2)?;
+    if b.get(pos + 5) != Some(&sep) {
+        return None;
+    }
+    let d = digits(b, pos + 6, 2)?;
+    if b.get(pos + 8) != Some(&b' ') {
+        return None;
+    }
+    let (h, mi, s, ms, end) = parse_time(b, pos + 9)?;
+    Some((epoch_ms(2000 + yy as i64, mo, d, h, mi, s, ms)?, end))
+}
+
+/// Compact `YYMMDD HHMMSS` (e.g. HDFS `081109 203615`).
+fn parse_compact_yymmdd(b: &[u8], pos: usize) -> Option<(i64, usize)> {
+    let yy = digits(b, pos, 2)?;
+    let mo = digits(b, pos + 2, 2)?;
+    let d = digits(b, pos + 4, 2)?;
+    if b.get(pos + 6) != Some(&b' ') {
+        return None;
+    }
+    let h = digits(b, pos + 7, 2)?;
+    let mi = digits(b, pos + 9, 2)?;
+    let s = digits(b, pos + 11, 2)?;
+    let end = pos + 13;
+    if b.get(end).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    Some((epoch_ms(2000 + yy as i64, mo, d, h, mi, s, 0)?, end))
+}
+
+/// Parse 1 or 2 ASCII digits at `pos` (rejects 3+ consecutive digits).
+fn digits_1_2(b: &[u8], pos: usize) -> Option<(u32, usize)> {
+    let first = *b.get(pos)?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    let mut v = (first - b'0') as u32;
+    let mut end = pos + 1;
+    if let Some(&second) = b.get(end)
+        && second.is_ascii_digit()
+    {
+        if b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        v = v * 10 + (second - b'0') as u32;
+        end += 1;
+    }
+    Some((v, end))
+}
+
+/// Compact `YYYYMMDD[- T]H:M:S[:fff]` (e.g. HealthApp `20171223-22:15:29:606`
+/// or unpadded `20171224-0:10:9:443`).
+fn parse_compact_yyyymmdd(b: &[u8], pos: usize) -> Option<(i64, usize)> {
+    let y = digits(b, pos, 4)?;
+    if !(1970..=2100).contains(&y) {
+        return None;
+    }
+    let mo = digits(b, pos + 4, 2)?;
+    let d = digits(b, pos + 6, 2)?;
+    if !matches!(b.get(pos + 8), Some(b'-' | b' ' | b'T')) {
+        return None;
+    }
+    let (h, p) = digits_1_2(b, pos + 9)?;
+    if b.get(p) != Some(&b':') {
+        return None;
+    }
+    let (mi, p) = digits_1_2(b, p + 1)?;
+    if b.get(p) != Some(&b':') {
+        return None;
+    }
+    let (s, mut end) = digits_1_2(b, p + 1)?;
+    let mut ms = 0u32;
+    if matches!(b.get(end), Some(b'.' | b',')) && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+        let start = end;
+        while end < b.len() && b[end].is_ascii_digit() && end - start < 9 {
+            if end - start < 3 {
+                ms = ms * 10 + (b[end] - b'0') as u32;
+            }
+            end += 1;
+        }
+        for _ in (end - start)..3 {
+            ms *= 10;
+        }
+        if b.get(end).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+    } else if b.get(end) == Some(&b':') && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        let mut p = end + 1;
+        let start = p;
+        let mut colon_ms = 0u32;
+        while p < b.len() && b[p].is_ascii_digit() && p - start < 3 {
+            colon_ms = colon_ms * 10 + (b[p] - b'0') as u32;
+            p += 1;
+        }
+        if b.get(p).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        ms = colon_ms;
+        end = p;
+    }
+    Some((epoch_ms(y as i64, mo, d, h, mi, s, ms)?, end))
 }
 
 const MONTHS: [&[u8; 3]; 12] = [
@@ -435,17 +547,23 @@ fn parse_epoch(b: &[u8], pos: usize) -> Option<(i64, usize)> {
 
 /// Lines that start with a date-time (optionally inside `[` `]`).
 fn parse_dated(b: &[u8], start: usize) -> Option<ParsedPrefix> {
-    let (ts, mut pos, iso) = if let Some((ts, end)) = parse_iso(b, start) {
-        (ts, end, true)
+    let (ts, mut pos, iso, from_epoch) = if let Some((ts, end)) = parse_iso(b, start) {
+        (ts, end, true, false)
+    } else if let Some((ts, end)) = parse_short_year_date(b, start) {
+        (ts, end, false, false)
+    } else if let Some((ts, end)) = parse_compact_yyyymmdd(b, start) {
+        (ts, end, false, false)
+    } else if let Some((ts, end)) = parse_compact_yymmdd(b, start) {
+        (ts, end, false, false)
     } else if let Some((ts, end)) = parse_month_day(b, start) {
-        (ts, end, false)
+        (ts, end, false, false)
     } else if start == 1
         && let Some((ts, end)) = parse_clf_time(b, start)
     {
-        (ts, end, false)
+        (ts, end, false, false)
     } else {
         let (ts, end) = parse_epoch(b, start)?;
-        (ts, end, false)
+        (ts, end, false, true)
     };
     if start == 1 {
         if b.get(pos) != Some(&b']') {
@@ -455,12 +573,72 @@ fn parse_dated(b: &[u8], start: usize) -> Option<ParsedPrefix> {
     }
     // The timestamp must be followed by a separator or the end of the line.
     match b.get(pos) {
-        None | Some(b' ' | b'\t' | b':' | b'|' | b'[' | b']') => {}
+        None | Some(b' ' | b'\t' | b':' | b'|' | b'[' | b']' | b',') => {}
         _ => return None,
     }
-    let mut p = parse_tail(b, pos, iso);
+    let mut p = if from_epoch && let Some(inner) = strip_embedded_bsd_syslog(b, skip_ws(b, pos)) {
+        inner
+    } else {
+        parse_tail(b, pos, iso)
+    };
     p.ts_ms = Some(ts);
     Some(p)
+}
+
+/// Supercomputer / dual-header syslog after an outer epoch (e.g. Thunderbird
+/// `- 1131566461 2005.11.09 dn228 Nov 9 12:01:01 dn228/dn228 crond[2915]: msg`).
+/// Skips up to 3 intermediate header tokens to locate the inner RFC 3164 body.
+fn strip_embedded_bsd_syslog(b: &[u8], mut pos: usize) -> Option<ParsedPrefix> {
+    let limit = b.len().min(pos + 48);
+    for _ in 0..3 {
+        if pos >= limit {
+            break;
+        }
+        if let Some(p) = parse_rfc3164_body(b, pos)
+            && p.module.is_some()
+        {
+            return Some(p);
+        }
+        pos = skip_ws(b, token_end(b, pos));
+    }
+    None
+}
+
+/// Embedded Unix epoch after a leading numeric record ID (e.g. HPC
+/// `134681 node-246 unix.hw state_change.unavailable 1077804742 1 ...`).
+/// Keeps `message_start = 0` so Drain clusters the full body normally.
+fn parse_embedded_epoch(b: &[u8]) -> Option<ParsedPrefix> {
+    let (_, mut pos) = number(b, 0)?;
+    if b.get(pos) != Some(&b' ') {
+        return None;
+    }
+    let limit = b.len().min(96);
+    let mut tok_idx = 0usize;
+    let mut module = None;
+    while pos < limit && tok_idx < 5 {
+        pos = skip_ws(b, pos);
+        if pos >= limit {
+            break;
+        }
+        let end = token_end(b, pos);
+        tok_idx += 1;
+        if tok_idx == 2 && b[pos..end].contains(&b'.') {
+            module = Some(str_of(b, pos, end));
+        }
+        if let Some((ts, ep_end)) = parse_epoch(b, pos)
+            && ep_end == end
+        {
+            return Some(ParsedPrefix {
+                ts_ms: Some(ts),
+                pid: None,
+                tid: None,
+                module,
+                message_start: 0,
+            });
+        }
+        pos = end;
+    }
+    None
 }
 
 /// Whatever follows a timestamp: logcat headers, syslog host/program, or a
@@ -794,8 +972,8 @@ fn is_level(w: &[u8]) -> bool {
 fn parse_generic_tail(b: &[u8], pos: usize) -> ParsedPrefix {
     let mut out = ParsedPrefix::default();
     let mut p = skip_ws(b, pos);
-    // Optional `|`/`:` separator straight after the timestamp.
-    if matches!(b.get(p), Some(b'|' | b':')) && b.get(p + 1) == Some(&b' ') {
+    // Optional `|`/`:`/`,` separator straight after the timestamp.
+    if matches!(b.get(p), Some(b'|' | b':' | b',')) && b.get(p + 1) == Some(&b' ') {
         p = skip_ws(b, p + 1);
     }
     for _ in 0..4 {
@@ -1323,5 +1501,66 @@ mod tests {
         assert_eq!(p4.ts_ms, Some(ms(2026, 12, 7, 10, 0, 0, 0)));
         assert_eq!(p4.module.as_deref(), Some("app.log"));
         assert_eq!(msg(grep_h, &p4), "boom");
+    }
+
+    #[test]
+    fn six_blind_test_timestamp_formats_and_thunderbird_header() {
+        // 1. Windows CBS/CSI
+        let win = "2016-09-28 04:30:30, Info                  CBS    Loaded Servicing Stack";
+        let pw = parse_line_prefix(win);
+        assert_eq!(pw.ts_ms, Some(ms(2016, 9, 28, 4, 30, 30, 0)));
+        assert!(msg(win, &pw).starts_with("Info"));
+
+        // 2. Proxifier [MM.DD HH:MM:SS]
+        let prox = "[10.30 16:49:06] chrome.exe - proxy.cse.cuhk.edu.hk:5070 close";
+        let pp = parse_line_prefix(prox);
+        assert_eq!(pp.ts_ms, Some(ms(2000, 10, 30, 16, 49, 6, 0)));
+        assert!(msg(prox, &pp).starts_with("chrome.exe"));
+
+        // 3. Spark YY/MM/DD HH:MM:SS
+        let spark = "17/06/09 20:10:40 INFO spark.SecurityManager: Changing view acls";
+        let ps = parse_line_prefix(spark);
+        assert_eq!(ps.ts_ms, Some(ms(2017, 6, 9, 20, 10, 40, 0)));
+        assert!(msg(spark, &ps).starts_with("spark.SecurityManager"));
+
+        // 4. HDFS YYMMDD HHMMSS
+        let hdfs = "081109 203615 148 INFO dfs.DataNode$PacketResponder: PacketResponder 1";
+        let ph = parse_line_prefix(hdfs);
+        assert_eq!(ph.ts_ms, Some(ms(2008, 11, 9, 20, 36, 15, 0)));
+        assert_eq!(ph.pid, Some(148));
+        assert!(msg(hdfs, &ph).starts_with("dfs.DataNode"));
+
+        // 5. HealthApp YYYYMMDD-HH:MM:SS:ms (1-3 digit integer ms)
+        let ha = "20171223-22:15:29:606|Step_LSC|30002312|onStandStepChanged 3579";
+        let pha = parse_line_prefix(ha);
+        assert_eq!(pha.ts_ms, Some(ms(2017, 12, 23, 22, 15, 29, 606)));
+        assert!(msg(ha, &pha).contains("Step_LSC"));
+
+        let ha2 = "20171223-22:15:35:11|Step_SPUtils|30002312|getTodayTotalDetailSteps";
+        let ha2_b = "20171223-22:15:35:96|Step_StandReportReceiver|30002312|onReceive";
+        let pha2 = parse_line_prefix(ha2);
+        let pha2_b = parse_line_prefix(ha2_b);
+        assert_eq!(pha2.ts_ms, Some(ms(2017, 12, 23, 22, 15, 35, 11)));
+        assert_eq!(pha2_b.ts_ms, Some(ms(2017, 12, 23, 22, 15, 35, 96)));
+        assert!(pha2.ts_ms < pha2_b.ts_ms);
+
+        let ha3 = "20171224-0:10:9:443|Step_LSC|30002312|onStandStepChanged 3626";
+        let pha3 = parse_line_prefix(ha3);
+        assert_eq!(pha3.ts_ms, Some(ms(2017, 12, 24, 0, 10, 9, 443)));
+
+        // 6. HPC embedded Unix epoch
+        let hpc =
+            "134681 node-246 unix.hw state_change.unavailable 1077804742 1 Component State Change";
+        let phpc = parse_line_prefix(hpc);
+        assert_eq!(phpc.ts_ms, Some(1_077_804_742_000));
+        assert_eq!(phpc.message_start, 0);
+
+        // 7. Thunderbird double-header
+        let tb = "- 1131566461 2005.11.09 dn228 Nov 9 12:01:01 dn228/dn228 crond(pam_unix)[2915]: session closed for user root";
+        let ptb = parse_line_prefix(tb);
+        assert_eq!(ptb.ts_ms, Some(1_131_566_461_000));
+        assert_eq!(ptb.module.as_deref(), Some("crond(pam_unix)"));
+        assert_eq!(ptb.pid, Some(2915));
+        assert_eq!(msg(tb, &ptb), "session closed for user root");
     }
 }
