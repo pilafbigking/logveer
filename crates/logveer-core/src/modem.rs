@@ -273,6 +273,7 @@ fn contains_word(haystack: &str, word: &str) -> bool {
 
 /// Extract standardized 3GPP cause value (e.g. `cause=11`, `cause=#17`, `cause=other`).
 fn extract_cause(lower: &str) -> Option<String> {
+    let lb = lower.as_bytes();
     for key in [
         "5gmm cause",
         "5gsm cause",
@@ -282,26 +283,45 @@ fn extract_cause(lower: &str) -> Option<String> {
         "releasecause",
         "cause",
     ] {
-        let Some(idx) = lower.find(key) else {
-            continue;
-        };
-        let rest = &lower[idx + key.len()..];
-        let rest = rest.trim_start_matches(|c: char| matches!(c, ' ' | '\t' | '=' | ':' | '#' | '('));
-        let tok: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            .collect();
-        if !tok.is_empty() && tok.len() <= 24 {
-            return Some(tok);
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(key) {
+            let idx = search_from + rel;
+            search_from = idx + key.len();
+            let before_ok = idx == 0
+                || !(lb[idx - 1].is_ascii_alphanumeric() || lb[idx - 1] == b'_');
+            let after_idx = idx + key.len();
+            let after_ok = lb
+                .get(after_idx)
+                .is_some_and(|c| matches!(c, b' ' | b'\t' | b'=' | b':' | b'('));
+            if !before_ok || !after_ok {
+                continue;
+            }
+            let rest = &lower[after_idx..];
+            let rest = rest
+                .trim_start_matches(|c: char| matches!(c, ' ' | '\t' | '=' | ':' | '#' | '('));
+            let tok: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect();
+            if !tok.is_empty() && tok.len() <= 24 {
+                return Some(tok);
+            }
         }
     }
     None
 }
 
-/// Extract RF measurement KPIs (`rsrp`, `rsrq`, `sinr`, `rssi`) as numeric values.
+/// Extract RF measurement KPIs (`rsrp`, `rsrq`, `sinr`, `rssi`) within valid
+/// 3GPP physical ranges, filtering out Android `CellInfo.UNAVAILABLE` (`2147483647`)
+/// and out-of-range sentinel values.
 fn extract_rf_kpis(lower: &str) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
-    for key in ["rsrp", "rsrq", "sinr", "rssi"] {
+    for (key, lo, hi) in [
+        ("rsrp", -160.0_f64, 0.0_f64),
+        ("rsrq", -40.0_f64, 0.0_f64),
+        ("sinr", -30.0_f64, 50.0_f64),
+        ("rssi", -150.0_f64, 0.0_f64),
+    ] {
         let Some(idx) = lower.find(key) else {
             continue;
         };
@@ -324,7 +344,10 @@ fn extract_rf_kpis(lower: &str) -> Vec<(&'static str, String)> {
             }
             end += 1;
         }
-        if end > d_start {
+        if end > d_start
+            && let Ok(v) = rest[..end].parse::<f64>()
+            && (lo..=hi).contains(&v)
+        {
             out.push((key, rest[..end].to_owned()));
         }
     }
@@ -353,6 +376,19 @@ mod tests {
         assert_eq!(
             canonicalize_3gpp_entry(fail_mtk).as_deref(),
             Some("NAS:REGISTRATION_REJECT cause=11")
+        );
+
+        // Android CellInfo.UNAVAILABLE (2147483647) & non-boundary `cause_type`/`causes` must be ignored.
+        let android_sentinel = "03-15 10:00:03.000 D RILJ: CellSignalStrengthLte: rssi=2147483647 rsrp=2147483647 rsrq=-12 cause_type=1";
+        assert_eq!(
+            canonicalize_3gpp_entry(android_sentinel).as_deref(),
+            Some("RF:RF_MEASUREMENT rsrq=-12")
+        );
+
+        let ho_causes = "03-15 10:00:04.000 E RILJ: handover failed due to unknown causes";
+        assert_eq!(
+            canonicalize_3gpp_entry(ho_causes).as_deref(),
+            Some("RRC:HANDOVER_FAIL")
         );
 
         let noise = "2024-03-15 10:00:01.200 [CommCenter] XPC client connected pid=412";
