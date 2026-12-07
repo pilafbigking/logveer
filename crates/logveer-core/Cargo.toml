@@ -11,6 +11,7 @@ testutil = []
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 memchr.workspace = true
 regex.workspace = true
@@ -19,6 +20,7 @@ zip.workspace = true
 tar.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true
+evtx.workspace = true
 
 [dev-dependencies]
 # Integration tests in tests/ use the testutil helpers.

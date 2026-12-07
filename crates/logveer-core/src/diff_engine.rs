@@ -495,9 +495,30 @@ fn analyze(
 
 /// Entry index of the `k`-th (0-based) occurrence of `t` inside `range`.
 fn nth_in_range(f: &IndexedLogFile, t: u32, (s, e): EntryRange, k: usize) -> Option<usize> {
-    let pos = f.template_index.get(&t)?;
-    let lo = pos.partition_point(|&p| (p as usize) < s);
-    pos.get(lo + k).map(|&p| p as usize).filter(|&p| p < e)
+    if !f.meta.low_memory {
+        let pos = f.template_index.get(&t)?;
+        let lo = pos.partition_point(|&p| (p as usize) < s);
+        return pos.get(lo + k).map(|&p| p as usize).filter(|&p| p < e);
+    }
+    if s == 0
+        && let Some(pos) = f.template_index.get(&t)
+        && k < pos.len()
+    {
+        let p = pos[k] as usize;
+        if p < e {
+            return Some(p);
+        }
+    }
+    let mut seen = 0usize;
+    for (idx, &tid) in f.entry_templates[s..e].iter().enumerate() {
+        if tid == t {
+            if seen == k {
+                return Some(s + idx);
+            }
+            seen += 1;
+        }
+    }
+    None
 }
 
 /// Baseline value count up to which a slot counts as a small sample.

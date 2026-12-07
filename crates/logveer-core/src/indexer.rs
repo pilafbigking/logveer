@@ -43,6 +43,9 @@ pub struct IndexOptions {
     /// Incremented by the number of input bytes split so far (decompressed
     /// bytes for compressed inputs); for progress display.
     pub progress: Option<Arc<AtomicU64>>,
+    /// Low-memory mode: cap inverted `template_index` per template and limit
+    /// parallel worker memory overhead for huge files (>300 MB).
+    pub low_memory: bool,
 }
 
 impl Default for IndexOptions {
@@ -51,6 +54,7 @@ impl Default for IndexOptions {
             file_idx: 0,
             max_lines_per_entry: 200,
             progress: None,
+            low_memory: false,
         }
     }
 }
@@ -402,6 +406,7 @@ struct ActiveEntry {
     tid: Option<u32>,
     has_prefix: bool,
     in_traceback: bool,
+    xml_root_tag: Option<String>,
     msg: String,
 }
 
@@ -440,13 +445,57 @@ fn guaranteed_fresh_entry(text: &str, p: &ParsedPrefix, prefixed_mode: bool) -> 
     if p.has_prefix() {
         !is_continuation_line(text, p)
     } else {
-        !prefixed_mode && !is_continuation_line(text, p) && !looks_like_exception_summary(text)
+        !prefixed_mode
+            && !is_continuation_line(text, p)
+            && !looks_like_exception_summary(text)
+            && !text.trim_start().starts_with('<')
     }
 }
 
 fn traceback_start(t: &str) -> bool {
     t.trim_start()
         .starts_with("Traceback (most recent call last)")
+}
+
+/// Detect an unclosed opening XML/SOAP element tag on a single line so
+/// subsequent XML lines merge into one logical entry until `</tag>`.
+fn detect_unclosed_xml_tag(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if !trimmed.starts_with('<') {
+        return None;
+    }
+    if trimmed.starts_with("<?xml")
+        && let Some(end_pi) = trimmed.find("?>")
+    {
+        let rest = trimmed[end_pi + 2..].trim_start();
+        if rest.is_empty() {
+            return Some("?xml".to_owned());
+        }
+        return detect_unclosed_xml_tag(rest);
+    }
+
+    let b = trimmed.as_bytes();
+    let &next = b.get(1)?;
+    if !next.is_ascii_alphabetic() {
+        return None;
+    }
+    let name_start = 1usize;
+    let mut name_end = name_start + 1;
+    while name_end < b.len()
+        && (b[name_end].is_ascii_alphanumeric() || matches!(b[name_end], b':' | b'_' | b'-'))
+    {
+        name_end += 1;
+    }
+    let tag = &trimmed[name_start..name_end];
+    if let Some(gt) = trimmed[name_end..].find('>') {
+        let close_pos = name_end + gt;
+        let self_closed = close_pos > name_end && b[close_pos - 1] == b'/';
+        if self_closed || !trimmed[close_pos + 1..].trim().is_empty() {
+            return None;
+        }
+        return Some(tag.to_owned());
+    }
+    Some(tag.to_owned())
 }
 
 impl<'a> Splitter<'a> {
@@ -495,6 +544,13 @@ impl<'a> Splitter<'a> {
             if traceback_start(body) {
                 cur.in_traceback = true;
             }
+            if let Some(ref tag) = cur.xml_root_tag {
+                if tag == "?xml" {
+                    cur.xml_root_tag = detect_unclosed_xml_tag(body);
+                } else if body.contains(&format!("</{tag}>")) {
+                    cur.xml_root_tag = None;
+                }
+            }
             cur.msg.push('\n');
             cur.msg.push_str(body);
             cur.end = offset + content_len;
@@ -514,6 +570,7 @@ impl<'a> Splitter<'a> {
                 tid: p.tid,
                 has_prefix,
                 in_traceback: traceback_start(body),
+                xml_root_tag: detect_unclosed_xml_tag(body),
                 msg: body.to_owned(),
             });
         }
@@ -525,6 +582,9 @@ impl<'a> Splitter<'a> {
             // e.g. logcat frames: each carries a header; same process/thread only.
             let same = |a: Option<u32>, b: Option<u32>| a.is_none() || b.is_none() || a == b;
             return is_continuation_line(text, p) && same(p.pid, cur.pid) && same(p.tid, cur.tid);
+        }
+        if cur.xml_root_tag.is_some() {
+            return true;
         }
         is_continuation_line(text, p)
             || (prefixed_mode && cur.has_prefix)
@@ -586,9 +646,13 @@ impl<'a> Splitter<'a> {
     }
 }
 
+/// Max positions stored per template in `template_index` when `low_memory` is enabled.
+pub const LOW_MEM_TEMPLATE_CAP: usize = 32;
+
 /// Assigns templates to entries in file order and builds the index arrays.
 struct Recorder<'a> {
     file_idx: usize,
+    low_memory: bool,
     assigner: &'a mut dyn TemplateAssigner,
     entry_offsets: Vec<(u64, u32)>,
     entry_raw_line_no: Vec<u32>,
@@ -605,6 +669,7 @@ impl<'a> Recorder<'a> {
     fn new(opts: &IndexOptions, assigner: &'a mut dyn TemplateAssigner) -> Self {
         Self {
             file_idx: opts.file_idx,
+            low_memory: opts.low_memory,
             assigner,
             entry_offsets: Vec::new(),
             entry_raw_line_no: Vec::new(),
@@ -633,12 +698,21 @@ impl<'a> Recorder<'a> {
             self.entry_modules
                 .push(it.module.map(|(s, e)| &b.text[s..e]));
             match self.dense_index.get_mut(t as usize) {
-                Some(v) => v.push(idx),
+                Some(v) => {
+                    if !self.low_memory || v.len() < LOW_MEM_TEMPLATE_CAP {
+                        v.push(idx);
+                    }
+                }
                 None if t < DENSE_TEMPLATE_IDS => {
                     self.dense_index.resize_with(t as usize + 1, Vec::new);
                     self.dense_index[t as usize].push(idx);
                 }
-                None => self.template_index.entry(t).or_default().push(idx),
+                None => {
+                    let v = self.template_index.entry(t).or_default();
+                    if !self.low_memory || v.len() < LOW_MEM_TEMPLATE_CAP {
+                        v.push(idx);
+                    }
+                }
             }
         }
     }
@@ -676,6 +750,7 @@ impl<'a> Recorder<'a> {
                 end_timestamp_ms: last,
                 container_kind: "memory".to_owned(),
                 members: Vec::<BundleMember>::new(),
+                low_memory: self.low_memory,
             },
             source,
             entry_offsets: self.entry_offsets,
@@ -816,13 +891,21 @@ where
     F: FnOnce(&mut dyn FnMut(RawChunk) -> bool) -> Result<u64> + Send,
 {
     let depth = rec.assigner.as_drain().map(|d| d.config.depth);
-    let workers = std::thread::available_parallelism()
+    let mut workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .saturating_sub(2)
         .clamp(1, 6);
+    if opts.low_memory {
+        workers = workers.min(2);
+    }
 
     std::thread::scope(|sc| {
-        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<Result<ParsedChunk>>(workers + 2);
+        let (done_tx, done_rx) =
+            std::sync::mpsc::sync_channel::<Result<ParsedChunk>>(if opts.low_memory {
+                2
+            } else {
+                workers + 2
+            });
         let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<RawChunk>(workers);
         let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
 
@@ -1355,6 +1438,7 @@ mod tests {
                     file_idx: 1,
                     max_lines_per_entry: max_lines,
                     progress: None,
+                    low_memory: false,
                 };
                 for chunk_size in [37usize, 128, 512, 4096] {
                     let mut seq_exact = ExactAssigner::default();
@@ -1387,5 +1471,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn xml_multiline_blocks_merge_into_single_entry() {
+        let text = "\
+2026-12-07T10:00:00Z INFO [soap] <Envelope>
+  <Body>
+    <OrderId>42</OrderId>
+  </Body>
+</Envelope>
+2026-12-07T10:00:01Z INFO [soap] done
+";
+        let mut dr = crate::drain::Drain::new(crate::drain::DrainConfig::default());
+        let f = index_bytes(
+            "soap.log",
+            text.as_bytes().to_vec(),
+            &IndexOptions::default(),
+            &mut dr,
+        )
+        .unwrap();
+        assert_eq!(f.meta.total_entries, 2);
+        let first = read_entry_text(&f, 0).unwrap();
+        assert!(first.contains("<OrderId>42</OrderId>"));
+        assert!(first.contains("</Envelope>"));
+    }
+
+    #[test]
+    fn low_memory_caps_template_index() {
+        let mut text = String::new();
+        for i in 0..100 {
+            text.push_str(&format!("2026-12-07T10:00:00Z INFO tick n={i}\n"));
+        }
+        let mut dr = crate::drain::Drain::new(crate::drain::DrainConfig::default());
+        let opts = IndexOptions {
+            low_memory: true,
+            ..IndexOptions::default()
+        };
+        let f = index_bytes("big.log", text.into_bytes(), &opts, &mut dr).unwrap();
+        assert!(f.meta.low_memory);
+        assert_eq!(f.meta.total_entries, 100);
+        let tid = f.entry_templates[0];
+        assert_eq!(f.template_index[&tid].len(), LOW_MEM_TEMPLATE_CAP);
     }
 }

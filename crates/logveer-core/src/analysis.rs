@@ -7,6 +7,7 @@
 //! (side, index) form and that absolute index.
 
 use crate::bundle::{self, PreparedInput};
+use crate::decoder::DecoderRule;
 use crate::diff_engine::{self, DiffConfig};
 use crate::drain::{Drain, DrainConfig};
 use crate::indexer::{self, IndexOptions};
@@ -30,6 +31,8 @@ pub struct AnalysisOptions {
     pub index: IndexOptions,
     /// Keep only some processes / tags before comparing. Empty: keep all.
     pub filter: EntryFilter,
+    /// External decoder command hooks for proprietary/binary extensions.
+    pub decoders: Vec<DecoderRule>,
 }
 
 /// Which entries to keep, applied to every file before clustering. An entry
@@ -107,10 +110,14 @@ impl Input {
     fn index(
         self,
         o: &IndexOptions,
+        decoders: &[DecoderRule],
         assigner: &mut dyn crate::TemplateAssigner,
     ) -> Result<IndexedLogFile> {
         match self {
-            Input::Path(p) => indexer::index_path(&p, o, assigner),
+            Input::Path(p) => {
+                let prep = bundle::prepare_path_with_decoders(&p, decoders)?;
+                indexer::index_prepared(prep, o, assigner)
+            }
             Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, assigner),
             Input::Shared { name, bytes } => indexer::index_shared(&name, bytes, o, assigner),
             Input::Prepared(p) => indexer::index_prepared(p, o, assigner),
@@ -215,6 +222,7 @@ impl Analysis {
         }
         let t = Instant::now();
         let mut drain = Drain::new(opts.drain.clone());
+        drain.set_low_memory(opts.index.low_memory);
         let n_good = good.len();
         let mut files = Vec::with_capacity(n_good + 1);
         let mut filter_stats = Vec::new();
@@ -226,13 +234,13 @@ impl Analysis {
         let inputs = good.into_iter().chain(std::iter::once(bad));
         if opts.filter.is_empty() {
             for (i, input) in inputs.enumerate() {
-                files.push(input.index(&opt(i), &mut drain)?);
+                files.push(input.index(&opt(i), &opts.decoders, &mut drain)?);
             }
         } else {
             // Pass 1: split every file into entries (templates not needed).
             let mut fulls = Vec::with_capacity(n_good + 1);
             for (i, input) in inputs.enumerate() {
-                fulls.push(input.index(&opt(i), &mut NoTemplates)?);
+                fulls.push(input.index(&opt(i), &opts.decoders, &mut NoTemplates)?);
             }
             let mut filter = opts.filter.clone();
             if filter.apps.iter().any(|a| a == AUTO_APP) {
@@ -287,7 +295,9 @@ impl Analysis {
         let mut srcs = Vec::with_capacity(n_good + 1);
         for input in good.into_iter().chain(std::iter::once(bad)) {
             srcs.push(match input {
-                Input::Path(p) => Input::Prepared(bundle::prepare_path(&p)?),
+                Input::Path(p) => {
+                    Input::Prepared(bundle::prepare_path_with_decoders(&p, &opts.decoders)?)
+                }
                 Input::Bytes { name, bytes } => Input::Shared {
                     name,
                     bytes: Arc::new(indexer::decompress(bytes)?),

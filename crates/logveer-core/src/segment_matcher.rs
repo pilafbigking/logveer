@@ -59,8 +59,14 @@ impl SegmentIndex {
         let mut total_entries = 0usize;
         for f in files {
             total_entries += f.entry_templates.len();
-            for (&t, positions) in &f.template_index {
-                *counts.entry(t).or_insert(0) += positions.len();
+            if f.meta.low_memory {
+                for &t in &f.entry_templates {
+                    *counts.entry(t).or_insert(0) += 1;
+                }
+            } else {
+                for (&t, positions) in &f.template_index {
+                    *counts.entry(t).or_insert(0) += positions.len();
+                }
             }
         }
         let idf = counts
@@ -124,6 +130,23 @@ impl SegmentIndex {
             let stride = occ.div_ceil(per_anchor_budget).max(1);
             let mut seen = 0usize;
             for (fi, f) in files.iter().enumerate() {
+                if f.meta.low_memory {
+                    for (p, &t) in f.entry_templates.iter().enumerate() {
+                        if t != tid || (fi == source_file_idx && p >= start && p < end) {
+                            continue;
+                        }
+                        seen += 1;
+                        if !(seen - 1).is_multiple_of(stride) {
+                            continue;
+                        }
+                        for &o in &offs {
+                            *votes
+                                .entry((fi, p.saturating_sub(o) / bucket))
+                                .or_insert(0.0) += w;
+                        }
+                    }
+                    continue;
+                }
                 let Some(positions) = f.template_index.get(&tid) else {
                     continue;
                 };
@@ -286,6 +309,15 @@ impl SegmentIndex {
                     .iter()
                     .enumerate()
                     .filter_map(|(fi, f)| {
+                        if f.meta.low_memory {
+                            let mut n = 0usize;
+                            for (p, &tid) in f.entry_templates.iter().enumerate() {
+                                if tid == t && !(fi == source_file_idx && p >= start && p < end) {
+                                    n += 1;
+                                }
+                            }
+                            return (n > 0).then_some(n);
+                        }
                         let pos = f.template_index.get(&t)?;
                         let mut n = pos.len();
                         if fi == source_file_idx {

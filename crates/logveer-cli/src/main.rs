@@ -92,6 +92,7 @@ const BARE: &[&str] = &[
     "--include-self",
     "--all-lines",
     "--progress",
+    "--low-memory",
     "--request-code",
     "--remove",
 ];
@@ -162,6 +163,15 @@ fn filter(a: &Args) -> Result<EntryFilter, String> {
     })
 }
 
+fn decoders_from_args(a: &Args) -> Result<Vec<logveer_core::decoder::DecoderRule>, String> {
+    let mut rules = Vec::new();
+    for spec in a.all("--decoder") {
+        rules.push(logveer_core::decoder::parse_cli_decoder(&spec).map_err(|e| e.to_string())?);
+    }
+    rules.extend(logveer_core::decoder::load_decoder_rules());
+    Ok(rules)
+}
+
 fn open(a: &Args) -> Result<Analysis, String> {
     let good: Vec<PathBuf> = a.all("--good").into_iter().map(PathBuf::from).collect();
     if good.is_empty() {
@@ -169,10 +179,12 @@ fn open(a: &Args) -> Result<Analysis, String> {
     }
     let bad = PathBuf::from(a.req("--bad")?);
     licensing::gate(&good, &bad)?;
-    let opts = AnalysisOptions {
+    let mut opts = AnalysisOptions {
         filter: filter(a)?,
+        decoders: decoders_from_args(a)?,
         ..AnalysisOptions::default()
     };
+    opts.index.low_memory = a.flag("--low-memory");
     if !a.flag("--progress") {
         return Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string());
     }
@@ -207,11 +219,11 @@ fn open(a: &Args) -> Result<Analysis, String> {
 fn cmd_view(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
     let path = PathBuf::from(a.positional.first().ok_or("give a FILE")?);
+    let decoders = decoders_from_args(&a)?;
     let t = std::time::Instant::now();
-    let ix = match logveer_core::indexer::load(&path).map_err(|e| e.to_string())? {
-        None => LineIndex::from_file(&path).map_err(|e| e.to_string())?,
-        Some(bytes) => LineIndex::from_bytes(&path.display().to_string(), bytes),
-    };
+    let prep = logveer_core::bundle::prepare_path_with_decoders(&path, &decoders)
+        .map_err(|e| e.to_string())?;
+    let ix = LineIndex::from_prepared(&prep).map_err(|e| e.to_string())?;
     eprintln!(
         "{}: {} lines, {} bytes, indexed in {} ms",
         ix.path(),
@@ -250,8 +262,7 @@ fn add_all_bad_lines(an: &Analysis, v: &mut serde_json::Value) {
             continue;
         };
         let mut lines = Vec::new();
-        for &e in bad.template_index.get(&(t as u32)).into_iter().flatten() {
-            let e = e as usize;
+        let mut push_entry = |e: usize| {
             let first = bad.entry_raw_line_no[e] as usize;
             let end = if !whole {
                 first
@@ -261,6 +272,18 @@ fn add_all_bad_lines(an: &Analysis, v: &mut serde_json::Value) {
                 bad.meta.total_raw_lines.max(first)
             };
             lines.extend(first..=end);
+        };
+        if bad.meta.low_memory {
+            let want = t as u32;
+            for (e, &tid) in bad.entry_templates.iter().enumerate() {
+                if tid == want {
+                    push_entry(e);
+                }
+            }
+        } else {
+            for &e in bad.template_index.get(&(t as u32)).into_iter().flatten() {
+                push_entry(e as usize);
+            }
         }
         it["bad_lines"] = serde_json::json!(lines);
     }

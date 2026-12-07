@@ -133,6 +133,7 @@ pub struct Drain {
     /// Exact masked-token fingerprint -> template id, so high-cardinality
     /// leaves past `max_children` still match identical shapes deterministically.
     exact: HashMap<(u64, u64), u32, FxBuild>,
+    exact_cap: usize,
     /// Token buffer reused across calls (empty between calls).
     tok_buf: Vec<MTok<'static>>,
     /// Scratch for single-message `assign`.
@@ -153,9 +154,14 @@ impl Drain {
             clusters: Vec::new(),
             leaves: HashMap::default(),
             exact: HashMap::default(),
+            exact_cap: EXACT_CAP,
             tok_buf: Vec::new(),
             one: PreparedBatch::default(),
         }
+    }
+
+    pub fn set_low_memory(&mut self, on: bool) {
+        self.exact_cap = if on { 16_384 } else { EXACT_CAP };
     }
 
     /// Number of templates created so far. Ids are `0..template_count()`.
@@ -371,8 +377,10 @@ impl PreparedBatch {
 
     /// Prepare one message for a Drain with tree depth `depth`.
     pub fn push(&mut self, depth: usize, message: &str) {
+        let canon = canonicalize_message(message);
+        let msg_str: &str = canon.as_ref();
         let mut raw: Vec<&str> = recycle(std::mem::take(&mut self.raw_buf));
-        raw.extend(message.split_ascii_whitespace().take(MAX_TOKENS));
+        raw.extend(msg_str.split_ascii_whitespace().take(MAX_TOKENS));
         // Rewritten tokens only (rare): no allocation for most messages.
         let mut shaped: Vec<(usize, String)> = Vec::new();
         for (i, t) in raw.iter().enumerate() {
@@ -444,6 +452,254 @@ impl PreparedBatch {
     }
 }
 
+/// Canonicalize structured messages (JSONL objects and SQL statements) before
+/// Drain tokenization. Normal text lines return `Cow::Borrowed` in O(1).
+fn canonicalize_message(message: &str) -> Cow<'_, str> {
+    let trimmed = message.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return canonicalize_json(trimmed);
+    }
+    if looks_sql_like(message) {
+        return normalize_sql(message);
+    }
+    Cow::Borrowed(message)
+}
+
+fn is_json_ts_key(k: &str) -> bool {
+    matches!(
+        k,
+        "timestamp"
+            | "ts"
+            | "time"
+            | "@timestamp"
+            | "datetime"
+            | "date"
+            | "eventTime"
+            | "time_ms"
+            | "created_at"
+            | "t"
+    )
+}
+
+fn is_json_prose_key(k: &str) -> bool {
+    let leaf = k.rsplit('.').next().unwrap_or(k);
+    matches!(leaf, "msg" | "message" | "error" | "err" | "reason")
+}
+
+fn flatten_json_value(
+    prefix: &str,
+    val: &serde_json::Value,
+    depth: usize,
+    fields: &mut Vec<(String, String)>,
+    msgs: &mut Vec<(String, String)>,
+) {
+    match val {
+        serde_json::Value::Object(map) if depth < 3 => {
+            for (k, v) in map {
+                if depth == 0 && is_json_ts_key(k) {
+                    continue;
+                }
+                let next = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                flatten_json_value(&next, v, depth + 1, fields, msgs);
+            }
+        }
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return;
+            }
+            if is_json_prose_key(prefix) && t.contains(char::is_whitespace) {
+                msgs.push((prefix.to_owned(), t.to_owned()));
+            } else {
+                let mut clean = String::with_capacity(t.len());
+                let mut prev_ws = false;
+                for ch in t.chars() {
+                    if ch.is_whitespace() {
+                        if !prev_ws {
+                            clean.push('_');
+                            prev_ws = true;
+                        }
+                    } else {
+                        clean.push(ch);
+                        prev_ws = false;
+                    }
+                }
+                fields.push((prefix.to_owned(), clean));
+            }
+        }
+        serde_json::Value::Number(n) => {
+            fields.push((prefix.to_owned(), n.to_string()));
+        }
+        serde_json::Value::Bool(b) => {
+            fields.push((prefix.to_owned(), b.to_string()));
+        }
+        serde_json::Value::Array(arr) => {
+            fields.push((prefix.to_owned(), format!("[len={}]", arr.len())));
+        }
+        serde_json::Value::Object(map) => {
+            fields.push((prefix.to_owned(), format!("{{len={}}}", map.len())));
+        }
+        serde_json::Value::Null => {}
+    }
+}
+
+fn canonicalize_json(trimmed: &str) -> Cow<'_, str> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return Cow::Borrowed(trimmed);
+    };
+    if !val.is_object() {
+        return Cow::Borrowed(trimmed);
+    }
+    let mut fields = Vec::new();
+    let mut msgs = Vec::new();
+    flatten_json_value("", &val, 0, &mut fields, &mut msgs);
+    if fields.is_empty() && msgs.is_empty() {
+        return Cow::Borrowed(trimmed);
+    }
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    msgs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out = String::with_capacity(trimmed.len());
+    for (k, v) in fields {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&k);
+        out.push('=');
+        out.push_str(&v);
+    }
+    for (k, v) in msgs {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&k);
+        out.push_str(": ");
+        out.push_str(&v);
+    }
+    Cow::Owned(out)
+}
+
+fn looks_sql_like(msg: &str) -> bool {
+    let has_trigger = memchr::memchr(b'\'', msg.as_bytes()).is_some()
+        || contains_ascii_ci(msg, " in (")
+        || contains_ascii_ci(msg, " in(")
+        || contains_ascii_ci(msg, " values (")
+        || contains_ascii_ci(msg, " values(");
+    if !has_trigger {
+        return false;
+    }
+    contains_ascii_ci(msg, "select ")
+        || contains_ascii_ci(msg, "insert ")
+        || contains_ascii_ci(msg, "update ")
+        || contains_ascii_ci(msg, "delete ")
+        || contains_ascii_ci(msg, "where ")
+        || contains_ascii_ci(msg, " from ")
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn normalize_sql(msg: &str) -> Cow<'_, str> {
+    let b = msg.as_bytes();
+    let mut out = String::with_capacity(msg.len());
+    let mut changed = false;
+    let mut i = 0usize;
+
+    while i < b.len() {
+        if b[i] == b'\'' {
+            let mut j = i + 1;
+            while j < b.len() {
+                if b[j] == b'\'' {
+                    if b.get(j + 1) == Some(&b'\'') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            out.push_str("'<*>'");
+            i = j;
+            changed = true;
+            continue;
+        }
+
+        // Collapse SQL `IN (...)` or `VALUES (...)` value lists without nested subqueries.
+        let kw_len = if i + 2 <= b.len()
+            && b[i..i + 2].eq_ignore_ascii_case(b"IN")
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+        {
+            Some(2)
+        } else if i + 6 <= b.len()
+            && b[i..i + 6].eq_ignore_ascii_case(b"VALUES")
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+        {
+            Some(6)
+        } else {
+            None
+        };
+
+        if let Some(kl) = kw_len {
+            let mut ws = i + kl;
+            while ws < b.len() && b[ws].is_ascii_whitespace() {
+                ws += 1;
+            }
+            if b.get(ws) == Some(&b'(') {
+                let mut j = ws + 1;
+                let mut in_sq = false;
+                let mut nested = false;
+                while j < b.len() {
+                    match b[j] {
+                        b'\'' => {
+                            in_sq = !in_sq;
+                        }
+                        b'(' if !in_sq => {
+                            nested = true;
+                            break;
+                        }
+                        b')' if !in_sq => break,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if !nested
+                    && j < b.len()
+                    && b[j] == b')'
+                    && !contains_ascii_ci(&msg[ws + 1..j], "select")
+                {
+                    out.push_str(&msg[i..ws]);
+                    out.push_str("(<*>)");
+                    i = j + 1;
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+
+        let ch_len = msg[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&msg[i..i + ch_len]);
+        i += ch_len;
+    }
+
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(msg)
+    }
+}
+
 impl Drain {
     /// Assign message `i` of a prepared batch (in file order).
     pub fn commit(&mut self, file_idx: usize, b: &PreparedBatch, i: usize) -> u32 {
@@ -502,7 +758,7 @@ impl Drain {
                 id
             }
         };
-        if self.exact.len() < EXACT_CAP {
+        if self.exact.len() < self.exact_cap {
             self.exact.entry(m.exact_fp).or_insert(id);
         }
 
@@ -1163,5 +1419,37 @@ mod tests {
         for id in 0..dr.template_count().min(10) as u32 {
             println!("  {id}: {}", dr.template_pattern(id));
         }
+    }
+
+    #[test]
+    fn jsonl_key_reordering_and_sql_in_list_cluster_stably() {
+        let mut dr = d();
+        let j1 = dr.assign(
+            0,
+            r#"{"ts":"2026-12-07T10:00:00Z","service":"api","status":200,"latency_ms":12,"msg":"handled request"}"#,
+        );
+        let j2 = dr.assign(
+            1,
+            r#"{"msg":"handled request","latency_ms":850,"status":200,"service":"api","ts":"2026-12-07T10:00:01Z"}"#,
+        );
+        let j3 = dr.assign(
+            1,
+            r#"{"msg":"handled request","latency_ms":850,"status":503,"service":"api","ts":"2026-12-07T10:00:02Z"}"#,
+        );
+        assert_eq!(j1, j2, "reordered JSON keys should share template");
+        assert_ne!(j1, j3, "status=503 must not merge with status=200");
+
+        let s1 = dr.assign(
+            0,
+            "SELECT id, name FROM users WHERE id IN (1, 2) AND org = 'acme'",
+        );
+        let s2 = dr.assign(
+            0,
+            "SELECT id, name FROM users WHERE id IN (10, 20, 30, 40, 50) AND org = 'beta'",
+        );
+        assert_eq!(
+            s1, s2,
+            "SQL IN list and quoted strings should share template"
+        );
     }
 }

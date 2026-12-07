@@ -15,10 +15,26 @@ use crate::bundle::PreparedInput;
 use crate::error::CoreError;
 use crate::indexer;
 use crate::models::{BundleMember, LogSource};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchHit {
+    pub line: usize,
+    pub text: String,
+    pub match_start: usize,
+    pub match_end: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub hits: Vec<SearchHit>,
+    pub total_matches: usize,
+    pub truncated: bool,
+}
 
 /// Lines between two remembered offsets.
 pub const STRIDE: usize = 256;
@@ -166,6 +182,148 @@ impl LineIndex {
         }
         Ok(out)
     }
+
+    /// Streaming full-text or regex search over the entire file/spool/memory
+    /// source without loading the whole file into RAM.
+    pub fn search(
+        &self,
+        query: &str,
+        is_regex: bool,
+        case_sensitive: bool,
+        max_matches: usize,
+    ) -> Result<SearchResult> {
+        if query.is_empty() || self.lines == 0 {
+            return Ok(SearchResult {
+                hits: Vec::new(),
+                total_matches: 0,
+                truncated: false,
+            });
+        }
+        let limit = max_matches.clamp(1, 2000);
+        let matcher = if !is_regex && case_sensitive {
+            SearchMatcher::Plain(memchr::memmem::Finder::new(query.as_bytes()))
+        } else {
+            let pat = if is_regex {
+                query.to_owned()
+            } else {
+                regex::escape(query)
+            };
+            let re = regex::RegexBuilder::new(&pat)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|e| CoreError::InvalidArgument(format!("invalid search pattern: {e}")))?;
+            SearchMatcher::Regex(re)
+        };
+
+        let mut hits = Vec::new();
+        let mut total_matches = 0usize;
+        let mut truncated = false;
+        let mut scratch = Vec::new();
+
+        let mut visit = |line_no: usize, raw: &[u8]| -> bool {
+            if let SearchMatcher::Plain(ref finder) = matcher
+                && finder.find(raw).is_none()
+            {
+                return true;
+            }
+            let text = indexer::clean_line(raw, &mut scratch);
+            let found = match &matcher {
+                SearchMatcher::Plain(finder) => {
+                    finder.find(text.as_bytes()).map(|s| (s, s + query.len()))
+                }
+                SearchMatcher::Regex(re) => re.find(&text).map(|m| (m.start(), m.end())),
+            };
+            if let Some((ms, me)) = found {
+                total_matches += 1;
+                if hits.len() < limit {
+                    let (snippet, ns, ne) = clip_match_snippet(&text, ms, me, 1000);
+                    hits.push(SearchHit {
+                        line: line_no,
+                        text: snippet,
+                        match_start: ns,
+                        match_end: ne,
+                    });
+                } else {
+                    truncated = true;
+                    return false;
+                }
+            }
+            true
+        };
+
+        match &self.source {
+            LogSource::Memory(bytes) => {
+                let mut rest = bytes.as_slice();
+                let mut line_no = 1usize;
+                while !rest.is_empty() {
+                    let (line, next) = match memchr::memchr(b'\n', rest) {
+                        Some(i) => (&rest[..i], &rest[i + 1..]),
+                        None => (rest, &rest[rest.len()..]),
+                    };
+                    if !visit(line_no, line) {
+                        break;
+                    }
+                    line_no += 1;
+                    rest = next;
+                }
+            }
+            LogSource::File(_) | LogSource::Spool(_) => {
+                let path = self.source.disk_path().expect("disk path");
+                let f = File::open(path)?;
+                let mut r = std::io::BufReader::with_capacity(256 << 10, f);
+                let mut buf = Vec::with_capacity(4096);
+                let mut line_no = 1usize;
+                loop {
+                    buf.clear();
+                    let n = r.read_until(b'\n', &mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    if buf.last() == Some(&b'\n') {
+                        buf.pop();
+                    }
+                    if !visit(line_no, &buf) {
+                        break;
+                    }
+                    line_no += 1;
+                }
+            }
+        }
+
+        Ok(SearchResult {
+            hits,
+            total_matches,
+            truncated,
+        })
+    }
+}
+
+enum SearchMatcher<'a> {
+    Plain(memchr::memmem::Finder<'a>),
+    Regex(regex::Regex),
+}
+
+fn clip_match_snippet(
+    text: &str,
+    ms: usize,
+    me: usize,
+    max_bytes: usize,
+) -> (String, usize, usize) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), ms, me);
+    }
+    let mut start = ms.saturating_sub(max_bytes / 3);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (start + max_bytes).min(text.len());
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    let slice = &text[start..end];
+    let ns = ms.saturating_sub(start).min(slice.len());
+    let ne = me.saturating_sub(start).min(slice.len());
+    (slice.to_owned(), ns, ne)
 }
 
 #[derive(Default)]
@@ -314,5 +472,37 @@ mod tests {
         let ix = LineIndex::from_bytes("t", Arc::new(Vec::new()));
         assert_eq!(ix.line_count(), 0);
         assert!(ix.read_lines(1, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_plain_regex_and_truncation() {
+        let text =
+            "2026-12-07 INFO ok\n2026-12-07 ERROR timeout code=504\n2026-12-07 error retry\n";
+        let dir = std::env::temp_dir().join(format!("lf_search_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s.log");
+        std::fs::write(&p, text).unwrap();
+
+        let ix_file = LineIndex::from_file(&p).unwrap();
+        let ix_mem = LineIndex::from_bytes("s.log", Arc::new(text.as_bytes().to_vec()));
+        for ix in [&ix_file, &ix_mem] {
+            let r1 = ix.search("ERROR", false, true, 50).unwrap();
+            assert_eq!(r1.hits.len(), 1);
+            assert_eq!(r1.hits[0].line, 2);
+
+            let r2 = ix.search("error", false, false, 50).unwrap();
+            assert_eq!(r2.hits.len(), 2);
+
+            let r3 = ix.search(r"code=\d{3}", true, true, 50).unwrap();
+            assert_eq!(r3.hits.len(), 1);
+            assert_eq!(r3.hits[0].line, 2);
+
+            let r4 = ix.search("error", false, false, 1).unwrap();
+            assert_eq!(r4.hits.len(), 1);
+            assert!(r4.truncated);
+
+            assert!(ix.search("[unclosed", true, false, 10).is_err());
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

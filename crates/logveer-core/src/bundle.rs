@@ -10,6 +10,7 @@
 //! normalized name + template overlap.
 
 use crate::Result;
+use crate::decoder::{self, DecoderRule};
 use crate::error::CoreError;
 use crate::models::{
     BundleMember, BundleMemberPair, FxBuild, IndexedLogFile, LogSource, TempSpool,
@@ -103,6 +104,20 @@ impl SpoolWriter {
     }
 }
 
+impl Write for SpoolWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_bytes(buf).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some((_, w)) = &mut self.spool {
+            w.flush()?;
+        }
+        Ok(())
+    }
+}
+
 /// Heuristic: a member is text when its first 8 KiB has no NUL byte.
 pub fn looks_text(head: &[u8]) -> bool {
     memchr::memchr(0, head).is_none()
@@ -170,7 +185,7 @@ fn has_binary_ext(name: &str) -> bool {
     )
 }
 
-fn should_skip_rel_path(rel: &str) -> bool {
+fn should_skip_rel_path(rel: &str, decoders: &[DecoderRule]) -> bool {
     if rel.split(['/', '\\']).any(|seg| {
         matches!(
             seg,
@@ -178,6 +193,13 @@ fn should_skip_rel_path(rel: &str) -> bool {
         )
     }) {
         return true;
+    }
+    let p = Path::new(rel);
+    if decoder::find_matching_rule(p, decoders).is_some()
+        || decoder::is_evtx_path(p)
+        || decoder::is_journal_path(p)
+    {
+        return false;
     }
     has_binary_ext(rel)
 }
@@ -375,15 +397,54 @@ fn member_sort_key(rel_path: &str) -> (String, Reverse<u32>, String) {
 }
 
 /// Prepare any input path (plain file, `.gz`, `.zip`, `.tar`, `.tar.gz`/`.tgz`,
-/// or directory) for indexing and raw-line viewing.
+/// `.evtx`, `.logarchive`, `.journal`, external decoder hooks, or directory)
+/// for indexing and raw-line viewing.
 pub fn prepare_path(path: &Path) -> Result<PreparedInput> {
-    prepare_path_with_threshold(path, SPOOL_THRESHOLD)
+    prepare_path_with_options(path, SPOOL_THRESHOLD, &[])
 }
 
 pub fn prepare_path_with_threshold(path: &Path, threshold: usize) -> Result<PreparedInput> {
+    prepare_path_with_options(path, threshold, &[])
+}
+
+pub fn prepare_path_with_decoders(path: &Path, decoders: &[DecoderRule]) -> Result<PreparedInput> {
+    prepare_path_with_options(path, SPOOL_THRESHOLD, decoders)
+}
+
+pub fn prepare_path_with_options(
+    path: &Path,
+    threshold: usize,
+    decoders: &[DecoderRule],
+) -> Result<PreparedInput> {
     let display_name = path.display().to_string();
+    if let Some(rule) = decoder::find_matching_rule(path, decoders) {
+        let mut sw = SpoolWriter::new(threshold);
+        let written = decoder::run_external_decoder(rule, path, &mut sw)?;
+        sw.ensure_trailing_newline(written)?;
+        let (source, _, _) = sw.finish()?;
+        return Ok(PreparedInput {
+            display_name,
+            container_kind: format!("decoder:{}", rule.name),
+            source,
+            members: Vec::new(),
+            member_byte_starts: Vec::new(),
+        });
+    }
+    if decoder::is_logarchive_dir(path) {
+        let mut sw = SpoolWriter::new(threshold);
+        let written = decoder::decode_logarchive(path, &mut sw)?;
+        sw.ensure_trailing_newline(written)?;
+        let (source, _, _) = sw.finish()?;
+        return Ok(PreparedInput {
+            display_name,
+            container_kind: "logarchive".to_owned(),
+            source,
+            members: Vec::new(),
+            member_byte_starts: Vec::new(),
+        });
+    }
     if path.is_dir() {
-        return prepare_directory(path, &display_name, threshold);
+        return prepare_directory(path, &display_name, threshold, decoders);
     }
 
     let mut f = File::open(path)?;
@@ -415,6 +476,34 @@ pub fn prepare_path_with_threshold(path: &Path, threshold: usize) -> Result<Prep
 
     if is_tar_header(&head[..n], path) {
         return prepare_tar(BufReader::new(f), "tar", &display_name, threshold);
+    }
+
+    if decoder::is_evtx_magic(&head[..n]) || decoder::is_evtx_path(path) {
+        let mut sw = SpoolWriter::new(threshold);
+        let written = decoder::decode_evtx_reader(BufReader::new(f), &mut sw)?;
+        sw.ensure_trailing_newline(written)?;
+        let (source, _, _) = sw.finish()?;
+        return Ok(PreparedInput {
+            display_name,
+            container_kind: "evtx".to_owned(),
+            source,
+            members: Vec::new(),
+            member_byte_starts: Vec::new(),
+        });
+    }
+
+    if decoder::is_journal_magic(&head[..n]) || decoder::is_journal_path(path) {
+        let mut sw = SpoolWriter::new(threshold);
+        let written = decoder::decode_journal(path, &mut sw)?;
+        sw.ensure_trailing_newline(written)?;
+        let (source, _, _) = sw.finish()?;
+        return Ok(PreparedInput {
+            display_name,
+            container_kind: "journal".to_owned(),
+            source,
+            members: Vec::new(),
+            member_byte_starts: Vec::new(),
+        });
     }
 
     Ok(PreparedInput {
@@ -453,7 +542,12 @@ fn prepare_single_gzip(
     })
 }
 
-fn collect_dir_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+fn collect_dir_files(
+    root: &Path,
+    dir: &Path,
+    decoders: &[DecoderRule],
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for ent in entries {
@@ -470,11 +564,11 @@ fn collect_dir_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) 
             .unwrap_or(&p)
             .to_string_lossy()
             .replace('\\', "/");
-        if should_skip_rel_path(&rel) {
+        if should_skip_rel_path(&rel, decoders) {
             continue;
         }
         if ft.is_dir() {
-            collect_dir_files(root, &p, out)?;
+            collect_dir_files(root, &p, decoders, out)?;
         } else if ft.is_file() {
             out.push((rel, p));
         }
@@ -482,9 +576,14 @@ fn collect_dir_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) 
     Ok(())
 }
 
-fn prepare_directory(root: &Path, display_name: &str, threshold: usize) -> Result<PreparedInput> {
+fn prepare_directory(
+    root: &Path,
+    display_name: &str,
+    threshold: usize,
+    decoders: &[DecoderRule],
+) -> Result<PreparedInput> {
     let mut files = Vec::new();
-    collect_dir_files(root, root, &mut files)?;
+    collect_dir_files(root, root, decoders, &mut files)?;
     files.sort_by_key(|a| member_sort_key(&a.0));
 
     let mut sw = SpoolWriter::new(threshold);
@@ -492,11 +591,26 @@ fn prepare_directory(root: &Path, display_name: &str, threshold: usize) -> Resul
     let mut member_byte_starts = Vec::new();
 
     for (rel, p) in files {
-        let f = File::open(&p)?;
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
-        let Some(written) = copy_member_stream(BufReader::new(f), &rel, &mut sw)? else {
-            continue;
+        let written = if let Some(rule) = decoder::find_matching_rule(&p, decoders) {
+            let w = decoder::run_external_decoder(rule, &p, &mut sw)?;
+            sw.ensure_trailing_newline(w)?;
+            w
+        } else if decoder::is_evtx_path(&p) {
+            let w = decoder::decode_evtx_path(&p, &mut sw)?;
+            sw.ensure_trailing_newline(w)?;
+            w
+        } else if decoder::is_journal_path(&p) {
+            let w = decoder::decode_journal(&p, &mut sw)?;
+            sw.ensure_trailing_newline(w)?;
+            w
+        } else {
+            let f = File::open(&p)?;
+            let Some(w) = copy_member_stream(BufReader::new(f), &rel, &mut sw)? else {
+                continue;
+            };
+            w
         };
         let line_count = if written == 0 {
             0
@@ -542,7 +656,7 @@ fn prepare_zip<R: Read + Seek>(
         let m = zip.by_index_raw(i).map_err(arch_err)?;
         if m.is_file() {
             let rel = m.name().replace('\\', "/");
-            if !should_skip_rel_path(&rel) {
+            if !should_skip_rel_path(&rel, &[]) {
                 items.push((rel, i));
             }
         }
@@ -633,7 +747,7 @@ fn prepare_tar<R: Read>(
             .map_err(|e| CoreError::Archive(format!("{kind}: {e}")))?
             .to_string_lossy()
             .replace('\\', "/");
-        if should_skip_rel_path(&rel) {
+        if should_skip_rel_path(&rel, &[]) {
             continue;
         }
         let start_byte = sw.total_bytes;

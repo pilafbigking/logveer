@@ -21,6 +21,7 @@ tar = "0.4"
 tempfile = "3"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 sha2 = "0.10"
+evtx = { version = "0.8", default-features = false }
 
 [profile.release]
 lto = "thin"

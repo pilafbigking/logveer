@@ -54,6 +54,7 @@ pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
     let b = line.as_bytes();
     let parsed = match b.first() {
         Some(b'<') => parse_syslog(b),
+        Some(b'{') => parse_json_prefix(line),
         Some(b'0'..=b'9') => parse_dated(b, 0).or_else(|| parse_clf_access(b)),
         Some(b'[') => parse_dated(b, 1),
         Some(b'A'..=b'Z') => parse_rfc3164_body(b, 0).or_else(|| parse_logcat_brief(b, 0)),
@@ -808,6 +809,127 @@ fn parse_generic_tail(b: &[u8], pos: usize) -> ParsedPrefix {
     out
 }
 
+/// JSONL line prefix: extracts timestamp, module/service/logger, and pid from
+/// top-level JSON fields while keeping `message_start = 0` so the JSON body
+/// stays intact for display and canonicalization.
+fn parse_json_prefix(line: &str) -> Option<ParsedPrefix> {
+    let trimmed = line.trim_end();
+    if !trimmed.ends_with('}') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let map = val.as_object()?;
+
+    let mut ts_ms = None;
+    for k in [
+        "timestamp",
+        "ts",
+        "time",
+        "@timestamp",
+        "datetime",
+        "date",
+        "eventTime",
+        "time_ms",
+        "created_at",
+        "t",
+    ] {
+        if let Some(v) = map.get(k)
+            && let Some(ms) = parse_json_ts_value(v)
+        {
+            ts_ms = Some(ms);
+            break;
+        }
+    }
+
+    let mut module = None;
+    for k in [
+        "service",
+        "logger",
+        "component",
+        "module",
+        "tag",
+        "subsystem",
+        "app",
+        "source",
+        "category",
+        "name",
+    ] {
+        if let Some(s) = map.get(k).and_then(|v| v.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() {
+                module = Some(s.to_owned());
+                break;
+            }
+        }
+    }
+
+    let mut pid = None;
+    for k in ["pid", "process_id"] {
+        if let Some(n) = map.get(k).and_then(|v| v.as_u64())
+            && let Ok(p) = u32::try_from(n)
+        {
+            pid = Some(p);
+            break;
+        }
+    }
+
+    if ts_ms.is_none() && module.is_none() && pid.is_none() {
+        return None;
+    }
+
+    Some(ParsedPrefix {
+        ts_ms,
+        pid,
+        tid: None,
+        module,
+        message_start: 0,
+    })
+}
+
+fn parse_json_ts_value(v: &serde_json::Value) -> Option<i64> {
+    match v {
+        serde_json::Value::String(s) => {
+            let b = s.trim().as_bytes();
+            parse_iso(b, 0)
+                .or_else(|| parse_clf_time(b, 0))
+                .or_else(|| parse_epoch(b, 0))
+                .or_else(|| parse_month_day(b, 0))
+                .map(|(ms, _)| ms)
+        }
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                normalize_epoch_num(i)
+            } else if let Some(f) = n.as_f64() {
+                if !f.is_finite() {
+                    return None;
+                }
+                if (1_000_000_000.0..=4_102_444_800.0).contains(&f) {
+                    Some((f * 1000.0).round() as i64)
+                } else {
+                    normalize_epoch_num(f.round() as i64)
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn normalize_epoch_num(n: i64) -> Option<i64> {
+    if (1_000_000_000_000_000_000..=4_102_444_800_000_000_000).contains(&n) {
+        Some(n / 1_000_000)
+    } else if (1_000_000_000_000_000..=4_102_444_800_000_000).contains(&n) {
+        Some(n / 1_000)
+    } else if (1_000_000_000_000..=4_102_444_800_000).contains(&n) {
+        Some(n)
+    } else if (1_000_000_000..=4_102_444_800).contains(&n) {
+        Some(n * 1000)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,5 +1214,25 @@ mod tests {
         ));
         // Indentation after a prefix does not make a continuation.
         assert!(!cont("2024-12-05 10:00:00.000    padded message"));
+    }
+
+    #[test]
+    fn jsonl_prefix_extracts_ts_module_pid() {
+        let iso = r#"{"ts":"2024-12-05T10:00:00.123Z","service":"auth","pid":42,"msg":"login ok"}"#;
+        let p = parse_line_prefix(iso);
+        assert_eq!(p.ts_ms, Some(1_733_392_800_123));
+        assert_eq!(p.module.as_deref(), Some("auth"));
+        assert_eq!(p.pid, Some(42));
+        assert_eq!(p.message_start, 0);
+
+        let ep_ms = r#"{"time_ms":1733392800250,"logger":"db","msg":"ok"}"#;
+        let p2 = parse_line_prefix(ep_ms);
+        assert_eq!(p2.ts_ms, Some(1_733_392_800_250));
+        assert_eq!(p2.module.as_deref(), Some("db"));
+
+        let ep_ns = r#"{"ts":1733392800123000000,"component":"net"}"#;
+        let p3 = parse_line_prefix(ep_ns);
+        assert_eq!(p3.ts_ms, Some(1_733_392_800_123));
+        assert_eq!(p3.module.as_deref(), Some("net"));
     }
 }

@@ -88,6 +88,8 @@ pub struct FileIndexMeta {
     pub container_kind: String,
     #[serde(default)]
     pub members: Vec<BundleMember>,
+    #[serde(default)]
+    pub low_memory: bool,
 }
 
 impl FileIndexMeta {

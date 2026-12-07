@@ -576,9 +576,20 @@ pub fn score_item_hint(
 
     if let Some(target) = target_ms {
         let window_ms = hint.time_window_secs.unwrap_or(60).max(5) as i64 * 1000;
-        if let Some(entries) = bad.template_index.get(&tid) {
+        let mut min_delta: Option<i64> = None;
+        if bad.meta.low_memory {
+            for (e, &t) in bad.entry_templates.iter().enumerate() {
+                if t == tid
+                    && let Some(ts) = bad.entry_timestamps.get(e)
+                {
+                    let d = (ts - target).abs();
+                    if min_delta.is_none_or(|cur| d < cur) {
+                        min_delta = Some(d);
+                    }
+                }
+            }
+        } else if let Some(entries) = bad.template_index.get(&tid) {
             let step = (entries.len() / 200).max(1);
-            let mut min_delta: Option<i64> = None;
             for &e in entries.iter().step_by(step) {
                 if let Some(ts) = bad.entry_timestamps.get(e as usize) {
                     let d = (ts - target).abs();
@@ -587,18 +598,18 @@ pub fn score_item_hint(
                     }
                 }
             }
-            if let Some(d) = min_delta {
-                if d <= window_ms {
-                    time_mul = 1.0 + 0.9 * (1.0 - d as f32 / window_ms as f32);
-                    reasons.push(if d < 1000 {
-                        "@target".to_owned()
-                    } else {
-                        format!("±{}s", d / 1000)
-                    });
-                } else if d <= window_ms * 3 {
-                    time_mul = 1.0 + 0.25 * (1.0 - (d - window_ms) as f32 / (2 * window_ms) as f32);
-                    reasons.push(format!("±{}s", d / 1000));
-                }
+        }
+        if let Some(d) = min_delta {
+            if d <= window_ms {
+                time_mul = 1.0 + 0.9 * (1.0 - d as f32 / window_ms as f32);
+                reasons.push(if d < 1000 {
+                    "@target".to_owned()
+                } else {
+                    format!("±{}s", d / 1000)
+                });
+            } else if d <= window_ms * 3 {
+                time_mul = 1.0 + 0.25 * (1.0 - (d - window_ms) as f32 / (2 * window_ms) as f32);
+                reasons.push(format!("±{}s", d / 1000));
             }
         }
     }

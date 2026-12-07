@@ -47,6 +47,7 @@ pub fn mock_file(
             end_timestamp_ms: ts.last().copied(),
             container_kind: "memory".to_owned(),
             members: Vec::new(),
+            low_memory: false,
         },
         source: LogSource::Memory(Arc::new(bytes)),
         entry_offsets,
