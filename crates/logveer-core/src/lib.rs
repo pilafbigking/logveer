@@ -17,6 +17,7 @@ pub mod indexer;
 pub mod license;
 pub mod line_index;
 pub mod models;
+pub mod modem;
 pub mod redactor;
 pub mod scenarios;
 pub mod segment_matcher;

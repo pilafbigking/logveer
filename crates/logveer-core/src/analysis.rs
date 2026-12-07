@@ -33,6 +33,9 @@ pub struct AnalysisOptions {
     pub filter: EntryFilter,
     /// External decoder command hooks for proprietary/binary extensions.
     pub decoders: Vec<DecoderRule>,
+    /// Optional domain canonicalization profile (e.g. `"3gpp"` for cross-platform
+    /// Qualcomm / MediaTek / Apple modem signaling comparison).
+    pub profile: Option<String>,
 }
 
 /// Which entries to keep, applied to every file before clustering. An entry
@@ -232,9 +235,24 @@ impl Analysis {
             ..opts.index.clone()
         };
         let inputs = good.into_iter().chain(std::iter::once(bad));
-        if opts.filter.is_empty() {
+        let use_3gpp = opts
+            .profile
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("3gpp") || p.eq_ignore_ascii_case("modem"));
+        if opts.filter.is_empty() && !use_3gpp {
             for (i, input) in inputs.enumerate() {
                 files.push(input.index(&opt(i), &opts.decoders, &mut drain)?);
+            }
+        } else if opts.filter.is_empty() && use_3gpp {
+            for (i, input) in inputs.enumerate() {
+                let full = input.index(&opt(i), &opts.decoders, &mut NoTemplates)?;
+                let o = IndexOptions {
+                    progress: None,
+                    ..opt(i)
+                };
+                let (f, stat) = index_3gpp_canonical(full, &o, &mut drain)?;
+                filter_stats.push(stat);
+                files.push(f);
             }
         } else {
             // Pass 1: split every file into entries (templates not needed).
@@ -757,6 +775,53 @@ fn index_filtered(
         kept_entries: kept,
         total_entries: n,
         pids,
+    };
+    Ok((f, stat))
+}
+
+/// Normalize each entry through [`crate::modem::canonicalize_3gpp_entry`] so
+/// Qualcomm, MediaTek, and Apple modem logs align on standard 3GPP signaling
+/// while preserving original 1-based line numbers and timestamps.
+fn index_3gpp_canonical(
+    full: IndexedLogFile,
+    o: &IndexOptions,
+    drain: &mut Drain,
+) -> Result<(IndexedLogFile, FilterStat)> {
+    let n = full.entry_offsets.len();
+    let texts = indexer::read_entry_texts(&full, 0, n)?;
+    let mut bytes = Vec::new();
+    let mut line_map = Vec::new();
+    let mut kept = 0usize;
+    for (i, t) in texts.iter().enumerate() {
+        let Some(canon) = crate::modem::canonicalize_3gpp_entry(t) else {
+            continue;
+        };
+        kept += 1;
+        let first = t.split('\n').next().unwrap_or("").trim_start_matches('\u{feff}');
+        let p = timestamp::parse_line_prefix(first);
+        if let Some(ts) = p.ts_ms {
+            let mut secs = ts.div_euclid(1000);
+            let ms = ts.rem_euclid(1000);
+            if secs < 1_000_000_000 {
+                secs += 1_000_000_000;
+            }
+            let ts_str = format!("{secs}.{ms:03} [3GPP] ");
+            bytes.extend_from_slice(ts_str.as_bytes());
+        }
+        bytes.extend_from_slice(canon.as_bytes());
+        bytes.push(b'\n');
+        line_map.push(full.entry_raw_line_no[i]);
+    }
+    let name = full.meta.path.clone();
+    let mut f = indexer::index_bytes(&name, bytes, o, drain)?;
+    for l in &mut f.entry_raw_line_no {
+        *l = line_map.get(*l as usize - 1).copied().unwrap_or(*l);
+    }
+    let stat = FilterStat {
+        path: name,
+        kept_entries: kept,
+        total_entries: n,
+        pids: Vec::new(),
     };
     Ok((f, stat))
 }

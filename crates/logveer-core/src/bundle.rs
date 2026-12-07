@@ -777,7 +777,10 @@ fn looks_like_structured_doc(head: &[u8]) -> bool {
     if rest[0] == b'[' {
         return true;
     }
-    if rest.starts_with(b"<Events") || rest.starts_with(b"<Event") {
+    if rest.starts_with(b"<Events")
+        || rest.starts_with(b"<Event")
+        || rest.starts_with(b"<dm_log_packet")
+    {
         return true;
     }
     if rest[0] == b'{' {
@@ -809,7 +812,92 @@ fn split_structured_doc(bytes: &[u8]) -> Option<Vec<u8>> {
         let text = std::str::from_utf8(rest).ok()?;
         return split_xml_events(text);
     }
+    if rest.starts_with(b"<dm_log_packet") {
+        let text = std::str::from_utf8(rest).ok()?;
+        return split_dm_log_packets(text);
+    }
     None
+}
+
+/// Split MobileInsight / QCAT `<dm_log_packet>...</dm_log_packet>` XML dumps
+/// into 1 timestamped, Drain-friendly signaling line per modem packet.
+fn split_dm_log_packets(text: &str) -> Option<Vec<u8>> {
+    fn pair_val<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+        let pat = format!("<pair key=\"{key}\">");
+        let i = block.find(&pat)?;
+        let rest = &block[i + pat.len()..];
+        let end = rest.find("</pair>")?;
+        let v = rest[..end].trim();
+        (!v.is_empty()).then_some(v)
+    }
+
+    fn pdml_msg_name<'a>(block: &'a str) -> Option<&'a str> {
+        for marker in [
+            "showname=\"c1: ",
+            "showname=\"NAS EPS Mobility Management Message Type: ",
+            "showname=\"NAS EPS Session Management Message Type: ",
+            "showname=\"Message type: ",
+        ] {
+            if let Some(i) = block.find(marker) {
+                let rest = &block[i + marker.len()..];
+                let end = rest
+                    .find(|c: char| matches!(c, '(' | '"' | '<'))
+                    .unwrap_or(rest.len());
+                let name = rest[..end].trim();
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+
+    let mut out = String::with_capacity(text.len() / 8);
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    while let Some(rel) = text[pos..].find("<dm_log_packet") {
+        let s = pos + rel;
+        let Some(end_rel) = text[s..].find("</dm_log_packet>") else {
+            break;
+        };
+        let e = s + end_rel + "</dm_log_packet>".len();
+        let block = &text[s..e];
+
+        let mut line = String::with_capacity(128);
+        if let Some(ts) = pair_val(block, "timestamp") {
+            line.push_str(ts);
+            line.push(' ');
+        }
+        let type_id = pair_val(block, "type_id").unwrap_or("DM_PACKET");
+        line.push('[');
+        line.push_str(type_id);
+        line.push(']');
+
+        if let Some(m) = pdml_msg_name(block) {
+            line.push_str(" msg=");
+            line.push_str(&m.replace(' ', "_"));
+        }
+        for (xml_k, short_k) in [
+            ("Physical Cell ID", "pci"),
+            ("Freq", "freq"),
+            ("Radio Bearer ID", "rb"),
+            ("RSRP", "rsrp"),
+            ("RSRQ", "rsrq"),
+            ("SINR", "sinr"),
+        ] {
+            if let Some(v) = pair_val(block, xml_k) {
+                line.push(' ');
+                line.push_str(short_k);
+                line.push('=');
+                line.push_str(v);
+            }
+        }
+        out.push_str(&line);
+        out.push('\n');
+        count += 1;
+        pos = e;
+    }
+    (count > 0).then(|| out.into_bytes())
 }
 
 fn split_json_events(bytes: &[u8]) -> Option<Vec<u8>> {

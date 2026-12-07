@@ -182,6 +182,7 @@ fn open(a: &Args) -> Result<Analysis, String> {
     let mut opts = AnalysisOptions {
         filter: filter(a)?,
         decoders: decoders_from_args(a)?,
+        profile: a.one("--profile"),
         ..AnalysisOptions::default()
     };
     opts.index.low_memory = a.flag("--low-memory");
