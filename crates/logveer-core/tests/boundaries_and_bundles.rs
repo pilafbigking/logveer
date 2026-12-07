@@ -399,3 +399,63 @@ fn user_problem_hint_reranks_matching_fault_to_top() {
     );
     let _ = a.file(FileRef::Bad).unwrap();
 }
+
+#[test]
+fn completely_different_folder_hierarchy_and_renamed_files_still_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let good_dir = dir.path().join("good_tree");
+    let bad_dir = dir.path().join("bad_tree");
+    std::fs::create_dir_all(good_dir.join("a/b/c")).unwrap();
+    std::fs::create_dir_all(bad_dir.join("x/y")).unwrap();
+
+    // Totally unrelated file names & directory depths, same log templates.
+    std::fs::write(
+        good_dir.join("a/b/c/alpha_net.log"),
+        "2026-12-07 10:00:00.100 INFO [net] dns lookup host=api.example.com ok\n\
+         2026-12-07 10:00:00.200 INFO [net] tcp connected port=443\n",
+    )
+    .unwrap();
+    std::fs::write(
+        bad_dir.join("beta_daemon.txt"),
+        "2026-12-07 10:00:00.100 INFO [net] dns lookup host=api.example.com ok\n\
+         2026-12-07 10:00:00.200 INFO [net] tcp connected port=443\n\
+         2026-12-07 10:00:00.300 ERROR [net] tls handshake failed err=ECONNRESET\n",
+    )
+    .unwrap();
+    // Extra unrelated file only in bad_dir (with its own harmless or separate lines? No, if it's extra in bad, OnlyInBad would appear;
+    // keep an unrelated matching file with different name to verify multi-file pairing without name similarity).
+    std::fs::write(
+        good_dir.join("legacy_boot.out"),
+        "2026-12-07 09:59:58.000 INFO [sys] kernel boot ok\n",
+    )
+    .unwrap();
+    std::fs::write(
+        bad_dir.join("x/y/startup_trace.log"),
+        "2026-12-07 09:59:58.000 INFO [sys] kernel boot ok\n",
+    )
+    .unwrap();
+
+    let a = Analysis::open_paths(&[good_dir], &bad_dir, &AnalysisOptions::default()).unwrap();
+    let s = a.diff(&DiffConfig::default());
+    assert_eq!(s.items.len(), 1, "{:#?}", s.items);
+    assert_eq!(s.items[0].category, DiffCategory::OnlyInBad);
+    assert!(s.items[0].template.pattern.contains("ECONNRESET"));
+    assert!(
+        s.member_pairs
+            .iter()
+            .any(|p| p.good_member == "a/b/c/alpha_net.log"
+                && p.bad_member == "beta_daemon.txt"
+                && p.reason == "templates"),
+        "{:#?}",
+        s.member_pairs
+    );
+    assert!(
+        s.member_pairs
+            .iter()
+            .any(|p| p.good_member == "legacy_boot.out"
+                && p.bad_member == "x/y/startup_trace.log"
+                && p.reason == "templates"),
+        "{:#?}",
+        s.member_pairs
+    );
+}

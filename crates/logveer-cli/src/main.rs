@@ -21,7 +21,7 @@ logveer — compare a bad log against good baselines
 
 USAGE:
   logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--hint TEXT] [--hint-time TIME] [--hint-window SECS] [--json [--all-lines]]
-  logveer export --good <FILE>... --bad <FILE> --html <OUT> [--top N] [--mute ID,..] [--no-redact]
+  logveer export --good <FILE>... --bad <FILE> (--html <OUT> | --md <OUT> | --txt <OUT>) [--top N] [--mute ID,..] [--no-redact]
   logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
   logveer view <FILE> [--from LINE] [--limit N]   (raw lines at once, no analysis)
@@ -306,14 +306,28 @@ fn diff_config(a: &Args) -> Result<DiffConfig, String> {
     Ok(cfg)
 }
 
-/// HTML report; redacted unless `--no-redact`, since reports get shared.
+/// Report export; redacted unless `--no-redact`. `--html` requires Pro;
+/// `--md` and `--txt` work in both Free and Pro.
 fn cmd_export(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
-    licensing::require_pro("HTML report export")?;
-    let out = PathBuf::from(a.req("--html")?);
+    let html_out = a.one("--html");
+    let md_out = a.one("--md");
+    let txt_out = a.one("--txt");
+    let (kind, out_str) = if let Some(p) = html_out {
+        licensing::require_pro("HTML report export")?;
+        ("html", p)
+    } else if let Some(p) = md_out {
+        ("md", p)
+    } else if let Some(p) = txt_out {
+        ("txt", p)
+    } else {
+        return Err("missing --html, --md, or --txt".into());
+    };
+    let out = PathBuf::from(&out_str);
     let cfg = diff_config(&a)?;
     let an = open(&a)?;
     let s = an.diff(&cfg);
+    let top = a.num("--top", 30)?;
     let mut sc = if a.flag("--no-redact") {
         Scrub(None)
     } else {
@@ -321,12 +335,92 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
             Redactor::new(RedactorConfig::default()).map_err(|e| e.to_string())?,
         ))
     };
-    let html = html::render(&an, &s, a.num("--top", 30)?, &mut sc)?;
-    std::fs::write(&out, &html).map_err(|e| format!("{}: {e}", out.display()))?;
+    let body = match kind {
+        "html" => html::render(&an, &s, top, &mut sc)?,
+        "md" => {
+            let mut buf = String::new();
+            use std::fmt::Write as _;
+            let _ = writeln!(buf, "# Logveer Diff Report\n");
+            let _ = writeln!(
+                buf,
+                "- Baselines: {} | Templates: {} | Differences: {} | Elapsed: {} ms",
+                an.n_good(),
+                s.total_templates,
+                s.items.len(),
+                s.elapsed_ms
+            );
+            if let Some(div) = s.first_divergence_bad_entry {
+                let line = an.bad().line_no(div);
+                let txt = sc.s(&first_line(an.bad(), div));
+                let _ = writeln!(buf, "- First divergence: bad L{line} `{txt}`");
+            }
+            let _ = writeln!(
+                buf,
+                "\n| # | Category | Severity | Good/Bad | Line | Pattern |"
+            );
+            let _ = writeln!(buf, "| ---: | :--- | ---: | ---: | :--- | :--- |");
+            for (i, it) in s.items.iter().take(top).enumerate() {
+                let t = &it.template;
+                let line = t
+                    .first_bad_entry
+                    .map_or("-".to_owned(), |e| format!("L{}", an.bad().line_no(e)));
+                let pat = sc.s(&report::truncate(&t.pattern)).replace('|', "\\|");
+                let _ = writeln!(
+                    buf,
+                    "| {} | {:?} | {:.1} | {}/{} | {} | `{}` |",
+                    i + 1,
+                    it.category,
+                    it.severity_score,
+                    t.good_count,
+                    t.bad_count,
+                    line,
+                    pat
+                );
+            }
+            buf
+        }
+        _ => {
+            let mut buf = String::new();
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                buf,
+                "Logveer Diff Report ({} good vs bad, {} templates, {} differences, {} ms)",
+                an.n_good(),
+                s.total_templates,
+                s.items.len(),
+                s.elapsed_ms
+            );
+            if let Some(div) = s.first_divergence_bad_entry {
+                let line = an.bad().line_no(div);
+                let txt = sc.s(&first_line(an.bad(), div));
+                let _ = writeln!(buf, "First divergence: bad L{line}: {txt}");
+            }
+            for (i, it) in s.items.iter().take(top).enumerate() {
+                let t = &it.template;
+                let line = t
+                    .first_bad_entry
+                    .map_or("-".to_owned(), |e| format!("L{}", an.bad().line_no(e)));
+                let pat = sc.s(&report::truncate(&t.pattern));
+                let _ = writeln!(
+                    buf,
+                    "{}. [{:?}] {:.1} | {}/{} | {} | {}",
+                    i + 1,
+                    it.category,
+                    it.severity_score,
+                    t.good_count,
+                    t.bad_count,
+                    line,
+                    pat
+                );
+            }
+            buf
+        }
+    };
+    std::fs::write(&out, &body).map_err(|e| format!("{}: {e}", out.display()))?;
     println!(
         "wrote {} ({} KB, {} differences{})",
         out.display(),
-        html.len().div_ceil(1024),
+        body.len().div_ceil(1024),
         s.items.len(),
         if sc.0.is_some() {
             ", redacted"

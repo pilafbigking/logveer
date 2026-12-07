@@ -741,7 +741,7 @@ pub fn pair_members(goods: &[IndexedLogFile], bad: &IndexedLogFile) -> Vec<Bundl
                 } else {
                     0.0
                 };
-                let score = 0.55 * name_sim + 0.45 * tpl_sim;
+                let score = (0.55 * name_sim + 0.45 * tpl_sim).max(tpl_sim * 0.85);
                 if score < 0.25 {
                     continue;
                 }
