@@ -461,6 +461,9 @@ fn analyze(
             if looks_like_error(&p.template.pattern) {
                 s *= 1.5;
             }
+            if p.category == DiffCategory::OnlyInBad && looks_like_code_crash(&p.template.pattern) {
+                s *= 1.25;
+            }
             if let (Some(d), Some(f)) = (first_divergence, p.template.first_bad_entry) {
                 s *= 1.0 + 1.0 / (1.0 + f.abs_diff(d) as f32 / 50.0);
             }
@@ -772,6 +775,24 @@ fn looks_like_milestone(pattern: &str) -> bool {
         .any(|w| WORDS.contains(&w))
 }
 
+fn looks_like_code_crash(pattern: &str) -> bool {
+    const CRASH_WORDS: &[&str] = &[
+        "exception",
+        "traceback",
+        "fatal",
+        "panic",
+        "caused by:",
+        "nullpointerexception",
+        "outofmemoryerror",
+        "segfault",
+        "shutting down",
+        "error opening",
+        "connection refused",
+    ];
+    let p = pattern.to_ascii_lowercase();
+    CRASH_WORDS.iter().any(|w| p.contains(w))
+}
+
 fn looks_like_error(pattern: &str) -> bool {
     const WORDS: &[&str] = &[
         "error",
@@ -800,7 +821,22 @@ fn looks_like_error(pattern: &str) -> bool {
         return true;
     }
     let toks: Vec<&str> = p.split_ascii_whitespace().collect();
+    let has_http_method = toks.iter().any(|&tok| {
+        matches!(
+            tok.trim_matches(|c: char| "\"',;()[]".contains(c)),
+            "get" | "post" | "put" | "delete" | "patch" | "head" | "options"
+        )
+    });
     for (i, &tok) in toks.iter().enumerate() {
+        if has_http_method {
+            let code = tok.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+            if code.len() == 3
+                && let Ok(n) = code.parse::<u16>()
+                && (400..=599).contains(&n)
+            {
+                return true;
+            }
+        }
         if tok
             .trim_matches(|c: char| "\"',;()[]".contains(c))
             .starts_with("http/")

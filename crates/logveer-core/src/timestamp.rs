@@ -53,7 +53,7 @@ const DEFAULT_YEAR: i64 = 2000;
 pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
     let b = line.as_bytes();
     let parsed = match b.first() {
-        Some(b'<') => parse_syslog(b),
+        Some(b'<') => parse_syslog(b).or_else(|| parse_xml_event_prefix(line)),
         Some(b'{') => parse_json_prefix(line),
         Some(b'0'..=b'9') => parse_dated(b, 0)
             .or_else(|| parse_clf_access(b))
@@ -504,10 +504,11 @@ fn parse_clf_access(b: &[u8]) -> Option<ParsedPrefix> {
     })
 }
 
-/// Unix epoch seconds (10 digits, optional `.frac`) or milliseconds (13 digits).
+/// Unix epoch seconds (10 digits, optional `.frac`), milliseconds (13 digits),
+/// microseconds (16 digits), or nanoseconds (19 digits).
 fn parse_epoch(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     let mut end = pos;
-    while end < b.len() && b[end].is_ascii_digit() && end - pos < 14 {
+    while end < b.len() && b[end].is_ascii_digit() && end - pos < 20 {
         end += 1;
     }
     let len = end - pos;
@@ -540,6 +541,18 @@ fn parse_epoch(b: &[u8], pos: usize) -> Option<(i64, usize)> {
             return None;
         }
         Some((ms, end))
+    } else if len == 16 && !b.get(end).is_some_and(u8::is_ascii_digit) {
+        let us: i64 = std::str::from_utf8(&b[pos..end]).ok()?.parse().ok()?;
+        if !(1_000_000_000_000_000..=4_102_444_800_000_000).contains(&us) {
+            return None;
+        }
+        Some((us / 1_000, end))
+    } else if len == 19 && !b.get(end).is_some_and(u8::is_ascii_digit) {
+        let ns: i64 = std::str::from_utf8(&b[pos..end]).ok()?.parse().ok()?;
+        if !(1_000_000_000_000_000_000..=4_102_444_800_000_000_000).contains(&ns) {
+            return None;
+        }
+        Some((ns / 1_000_000, end))
     } else {
         None
     }
@@ -972,9 +985,11 @@ fn is_level(w: &[u8]) -> bool {
 fn parse_generic_tail(b: &[u8], pos: usize) -> ParsedPrefix {
     let mut out = ParsedPrefix::default();
     let mut p = skip_ws(b, pos);
-    // Optional `|`/`:`/`,` separator straight after the timestamp.
+    // Optional `|`/`:`/`,` separator straight after the timestamp (including CSV `,val`).
     if matches!(b.get(p), Some(b'|' | b':' | b',')) && b.get(p + 1) == Some(&b' ') {
         p = skip_ws(b, p + 1);
+    } else if b.get(p) == Some(&b',') && b.get(p + 1).is_some() {
+        p += 1;
     }
     for _ in 0..4 {
         match b.get(p) {
@@ -1047,6 +1062,50 @@ fn parse_generic_tail(b: &[u8], pos: usize) -> ParsedPrefix {
     }
     out.message_start = p;
     out
+}
+
+/// Windows Event XML single-line prefix (`<Event ... SystemTime="..." ...>`).
+fn parse_xml_event_prefix(line: &str) -> Option<ParsedPrefix> {
+    if !line.starts_with("<Event") {
+        return None;
+    }
+    let mut ts_ms = None;
+    if let Some(i) = line.find("SystemTime=") {
+        let rest = &line[i + "SystemTime=".len()..];
+        if let Some(q) = rest.as_bytes().first().copied()
+            && (q == b'"' || q == b'\'')
+        {
+            let inner = &rest[1..];
+            if let Some(end) = inner.find(q as char) {
+                ts_ms = parse_iso(inner[..end].as_bytes(), 0).map(|(ms, _)| ms);
+            }
+        }
+    }
+    let mut module = None;
+    if let Some(i) = line.find("Provider Name=") {
+        let rest = &line[i + "Provider Name=".len()..];
+        if let Some(q) = rest.as_bytes().first().copied()
+            && (q == b'"' || q == b'\'')
+        {
+            let inner = &rest[1..];
+            if let Some(end) = inner.find(q as char) {
+                let name = inner[..end].trim();
+                if !name.is_empty() {
+                    module = Some(name.to_owned());
+                }
+            }
+        }
+    }
+    if ts_ms.is_none() && module.is_none() {
+        return None;
+    }
+    Some(ParsedPrefix {
+        ts_ms,
+        pid: None,
+        tid: None,
+        module,
+        message_start: 0,
+    })
 }
 
 /// JSONL line prefix: extracts timestamp, module/service/logger, and pid from

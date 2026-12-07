@@ -729,6 +729,27 @@ pub fn prepare_path_with_options(
         });
     }
 
+    if looks_like_structured_doc(&head[..n])
+        && f.metadata().is_ok_and(|m| m.len() <= MAX_STRUCTURED_DOC_BYTES)
+    {
+        f.seek(SeekFrom::Start(0))?;
+        let mut full = Vec::new();
+        f.read_to_end(&mut full)?;
+        if let Some(split) = split_structured_doc(&full) {
+            let mut sw = SpoolWriter::new(threshold);
+            sw.write_bytes(&split)?;
+            sw.ensure_trailing_newline(split.len() as u64)?;
+            let (source, _, _) = sw.finish()?;
+            return Ok(PreparedInput {
+                display_name,
+                container_kind: "structured".to_owned(),
+                source,
+                members: Vec::new(),
+                member_byte_starts: Vec::new(),
+            });
+        }
+    }
+
     Ok(PreparedInput {
         display_name,
         container_kind: "file".to_owned(),
@@ -736,6 +757,223 @@ pub fn prepare_path_with_options(
         members: Vec::new(),
         member_byte_starts: Vec::new(),
     })
+}
+
+const MAX_STRUCTURED_DOC_BYTES: u64 = 32 << 20;
+
+fn looks_like_structured_doc(head: &[u8]) -> bool {
+    let mut b = head;
+    if b.starts_with(&[0xef, 0xbb, 0xbf]) {
+        b = &b[3..];
+    }
+    let start = b
+        .iter()
+        .position(|c| !c.is_ascii_whitespace())
+        .unwrap_or(b.len());
+    let rest = &b[start..];
+    if rest.is_empty() {
+        return false;
+    }
+    if rest[0] == b'[' {
+        return true;
+    }
+    if rest.starts_with(b"<Events") || rest.starts_with(b"<Event") {
+        return true;
+    }
+    if rest[0] == b'{' {
+        let first_nl = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
+        let first_line = rest[..first_nl].trim_ascii_end();
+        if !first_line.ends_with(b"}") {
+            return true;
+        }
+        // Single-line JSON document (e.g. `{"Records":[...]}`) with no second JSON line.
+        let after = &rest[first_nl..];
+        if after.iter().all(|c| c.is_ascii_whitespace()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_structured_doc(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut b = bytes;
+    if b.starts_with(&[0xef, 0xbb, 0xbf]) {
+        b = &b[3..];
+    }
+    let start = b.iter().position(|c| !c.is_ascii_whitespace())?;
+    let rest = &b[start..];
+    if rest.starts_with(b"[") || rest.starts_with(b"{") {
+        return split_json_events(rest);
+    }
+    if rest.starts_with(b"<Events") || rest.starts_with(b"<Event") {
+        let text = std::str::from_utf8(rest).ok()?;
+        return split_xml_events(text);
+    }
+    None
+}
+
+fn split_json_events(bytes: &[u8]) -> Option<Vec<u8>> {
+    const WRAPPER_KEYS: &[&str] = &[
+        "Records",
+        "records",
+        "Findings",
+        "findings",
+        "value",
+        "items",
+        "entries",
+        "configurationItems",
+        "events",
+        "Events",
+    ];
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let arr: &[serde_json::Value] = match &val {
+        serde_json::Value::Array(a) => a.as_slice(),
+        serde_json::Value::Object(map) => {
+            let mut found = None;
+            for &k in WRAPPER_KEYS {
+                if let Some(serde_json::Value::Array(a)) = map.get(k)
+                    && !a.is_empty()
+                    && a.iter().all(|v| v.is_object())
+                {
+                    found = Some(a.as_slice());
+                    break;
+                }
+            }
+            found?
+        }
+        _ => return None,
+    };
+    if arr.is_empty() || !arr.iter().all(|v| v.is_object()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    for item in arr {
+        if try_expand_nsg_record(item, &mut out) {
+            continue;
+        }
+        if serde_json::to_writer(&mut out, item).is_err() {
+            return None;
+        }
+        out.push(b'\n');
+    }
+    Some(out)
+}
+
+/// Expand nested Azure NSG Flow Log records (`properties.flows[].flows[].flowTuples[]`)
+/// into one flat JSON event line per tuple so Drain diffs rule/decision changes.
+fn try_expand_nsg_record(item: &serde_json::Value, out: &mut Vec<u8>) -> bool {
+    let Some(outer_flows) = item
+        .get("properties")
+        .and_then(|p| p.get("flows"))
+        .and_then(|f| f.as_array())
+    else {
+        return false;
+    };
+    let rec_time = item.get("time").and_then(|v| v.as_str()).unwrap_or("");
+    let category = item
+        .get("category")
+        .and_then(|v| v.as_str())
+        .unwrap_or("NSGFlow");
+    let mut emitted = 0usize;
+    for rule_grp in outer_flows {
+        let rule = rule_grp.get("rule").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(inner_flows) = rule_grp.get("flows").and_then(|f| f.as_array()) else {
+            continue;
+        };
+        for flow in inner_flows {
+            let mac = flow.get("mac").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(tuples) = flow.get("flowTuples").and_then(|t| t.as_array()) else {
+                continue;
+            };
+            for tup in tuples {
+                let Some(raw) = tup.as_str() else {
+                    continue;
+                };
+                let parts: Vec<&str> = raw.split(',').collect();
+                let ev = if parts.len() >= 8 {
+                    serde_json::json!({
+                        "time": parts[0].parse::<i64>().ok().map(serde_json::Value::from).unwrap_or_else(|| serde_json::Value::String(rec_time.to_owned())),
+                        "category": category,
+                        "rule": rule,
+                        "mac": mac,
+                        "src_ip": parts[1],
+                        "dst_ip": parts[2],
+                        "src_port": parts[3],
+                        "dst_port": parts[4],
+                        "proto": parts[5],
+                        "dir": parts[6],
+                        "decision": parts[7],
+                    })
+                } else {
+                    serde_json::json!({
+                        "time": rec_time,
+                        "category": category,
+                        "rule": rule,
+                        "mac": mac,
+                        "tuple": raw,
+                    })
+                };
+                if serde_json::to_writer(&mut *out, &ev).is_ok() {
+                    out.push(b'\n');
+                    emitted += 1;
+                }
+            }
+        }
+    }
+    emitted > 0
+}
+
+fn split_xml_events(text: &str) -> Option<Vec<u8>> {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    while let Some(rel) = text[pos..].find("<Event") {
+        let s = pos + rel;
+        let next_ch = text.as_bytes().get(s + 6).copied();
+        if !matches!(next_ch, Some(b' ' | b'>' | b'\t' | b'\r' | b'\n')) {
+            pos = s + 6;
+            continue;
+        }
+        let Some(end_rel) = text[s..].find("</Event>") else {
+            break;
+        };
+        let e = s + end_rel + "</Event>".len();
+        let block = &text[s..e];
+        let mut line = String::with_capacity(block.len());
+        let mut prev_ws = false;
+        for ch in block.chars() {
+            if ch.is_whitespace() {
+                if !prev_ws {
+                    line.push(' ');
+                    prev_ws = true;
+                }
+            } else {
+                line.push(ch);
+                prev_ws = false;
+            }
+        }
+        // Surface `<EventID>4625</EventID>` as `EventID=4625` so Drain keeps it literal.
+        if let Some(id_s) = line.find("<EventID")
+            && let Some(gt) = line[id_s..].find('>')
+            && let Some(id_e) = line[id_s + gt + 1..].find("</EventID>")
+        {
+            let val = line[id_s + gt + 1..id_s + gt + 1 + id_e].trim();
+            if !val.is_empty() && val.bytes().all(|c| c.is_ascii_digit()) {
+                let mut normalized = String::with_capacity(line.len() + 16);
+                normalized.push_str(&line[..id_s]);
+                normalized.push_str("EventID=");
+                normalized.push_str(val);
+                normalized.push(' ');
+                normalized.push_str(&line[id_s + gt + 1 + id_e + "</EventID>".len()..]);
+                line = normalized;
+            }
+        }
+        out.push_str(line.trim());
+        out.push('\n');
+        count += 1;
+        pos = e;
+    }
+    (count > 0).then(|| out.into_bytes())
 }
 
 fn prepare_single_gzip(

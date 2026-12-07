@@ -388,12 +388,21 @@ impl PreparedBatch {
                 shaped.push((i, o));
             }
         }
+        let has_http_method = raw.iter().any(|t| is_http_method(t));
         let mut next = shaped.iter().peekable();
         let mut toks: Vec<MTok<'_>> = recycle(std::mem::take(&mut self.tok_buf));
         toks.extend(raw.iter().enumerate().map(|(i, t)| {
             if let Some((_, o)) = next.next_if(|(j, _)| *j == i) {
                 mask(o)
-            } else if i > 0 && is_http_protocol(raw[i - 1]) && is_http_status_lit(t) {
+            } else if i > 0
+                && (is_http_protocol(raw[i - 1]) || is_haproxy_timers(raw[i - 1]))
+                && is_http_status_lit(t)
+            {
+                MTok::Lit(t)
+            } else if has_http_method
+                && is_common_http_status(t)
+                && !label_before(&raw, i).is_some_and(is_counter_label)
+            {
                 MTok::Lit(t)
             } else {
                 mask(t)
@@ -452,8 +461,8 @@ impl PreparedBatch {
     }
 }
 
-/// Canonicalize structured messages (JSONL objects and SQL statements) before
-/// Drain tokenization. Normal text lines return `Cow::Borrowed` in O(1).
+/// Canonicalize structured messages (JSONL objects, CSV rows, and SQL statements)
+/// before Drain tokenization. Normal text lines return `Cow::Borrowed` in O(1).
 fn canonicalize_message(message: &str) -> Cow<'_, str> {
     let trimmed = message.trim();
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
@@ -462,7 +471,34 @@ fn canonicalize_message(message: &str) -> Cow<'_, str> {
     if looks_sql_like(message) {
         return normalize_sql(message);
     }
+    if looks_like_csv_row(trimmed) {
+        return normalize_csv_row(trimmed);
+    }
     Cow::Borrowed(message)
+}
+
+fn looks_like_csv_row(s: &str) -> bool {
+    if s.is_empty() || matches!(s.as_bytes()[0], b'{' | b'[' | b'<' | b'#') {
+        return false;
+    }
+    let first_tok = s.split_ascii_whitespace().next().unwrap_or("");
+    first_tok.bytes().filter(|&b| b == b',').count() >= 3
+}
+
+fn normalize_csv_row(s: &str) -> Cow<'_, str> {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut in_quotes = false;
+    for ch in s.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                out.push(ch);
+            }
+            ',' if !in_quotes => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn is_json_ts_key(k: &str) -> bool {
@@ -856,11 +892,58 @@ fn is_http_protocol(tok: &str) -> bool {
     t.starts_with("HTTP/")
 }
 
+fn is_http_method(tok: &str) -> bool {
+    let t = tok.trim_matches(|c: char| "\"',;()[]".contains(c));
+    matches!(
+        t,
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"
+    )
+}
+
+/// HAProxy 5-part timing field like `1/0/2/45/48` or `0/-1/-1/-1/0`.
+fn is_haproxy_timers(tok: &str) -> bool {
+    let mut parts = 0usize;
+    for p in tok.split('/') {
+        let d = p.strip_prefix('-').unwrap_or(p);
+        if d.is_empty() || !d.bytes().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    parts == 5
+}
+
 fn is_http_status_lit(tok: &str) -> bool {
     let t = tok.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
     t.len() == 3
         && t.bytes().all(|c| c.is_ascii_digit())
         && (100..=599).contains(&t.parse::<u16>().unwrap_or(0))
+}
+
+fn is_common_http_status(tok: &str) -> bool {
+    let t = tok.trim_matches(|c: char| ",;:()[]{}\"'<>".contains(c));
+    matches!(
+        t,
+        "200"
+            | "201"
+            | "204"
+            | "301"
+            | "302"
+            | "304"
+            | "400"
+            | "401"
+            | "403"
+            | "404"
+            | "405"
+            | "408"
+            | "409"
+            | "422"
+            | "429"
+            | "500"
+            | "502"
+            | "503"
+            | "504"
+    )
 }
 
 fn mask(tok: &str) -> MTok<'_> {
