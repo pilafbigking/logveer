@@ -587,7 +587,12 @@ fn numeric_drifts(
             continue;
         }
         let (gm, bm) = (g.mean(), b.mean());
-        let drift = (bm - gm) / gm.abs().max(1.0);
+        let denom = if gm.abs() < 1.0 && (bm - gm).abs() >= 0.05 {
+            gm.abs().max(0.05)
+        } else {
+            gm.abs().max(1.0)
+        };
+        let drift = (bm - gm) / denom;
         let outside = bm > g.max || bm < g.min;
         // Few baseline values that already disagree say little about the
         // normal spread (frame times, startup ms): then ask for a jump twice
@@ -611,14 +616,33 @@ fn numeric_drifts(
         let far = !few_and_varied
             || tight_baseline
             || (drift.abs() >= 2.0 * ratio && margin >= range && range <= gm.abs());
-        if drift.abs() > eff_ratio && outside && far {
+        let mean_drift = drift.abs() > eff_ratio && outside && far;
+
+        // Also catch transient burst spikes (e.g. a brief CPU/latency spike
+        // affecting only 2-5% of entries so the global mean barely moves, while
+        // bad_max surges >= 5x above a stable multi-sample baseline max).
+        let peak_spike = !mean_drift
+            && g.count >= 20
+            && b.count >= 5
+            && g.max >= 0.0
+            && b.max > g.max
+            && g.max <= 20.0 * gm.abs().max(0.05)
+            && b.max >= 5.0 * g.max.max(0.05)
+            && (b.max - g.max) >= 5.0 * range.max(0.05);
+
+        if mean_drift || peak_spike {
+            let reported_ratio = if mean_drift {
+                drift
+            } else {
+                (b.max - g.max) / g.max.max(0.05)
+            };
             out.push(NumericDrift {
                 slot_index: pos,
                 good_mean: gm,
                 bad_mean: bm,
                 good_max: g.max,
                 bad_max: b.max,
-                drift_ratio: drift,
+                drift_ratio: reported_ratio,
             });
         }
     }
@@ -1088,6 +1112,41 @@ mod tests {
         let nd = &it.template.numeric_drifts[0];
         assert_eq!(nd.slot_index, 2);
         assert!(nd.bad_mean < nd.good_mean);
+    }
+
+    #[test]
+    fn fractional_burst_numeric_drift_detected_in_json_metrics() {
+        let mut d = drain();
+        let mut g_rows = Vec::new();
+        for i in 0..50 {
+            g_rows.push((
+                Some(i as i64 * 1000),
+                Some("metricbeat".into()),
+                format!(
+                    r#"{{"host":{{"cpu":{{"pct":{:.4}}}}},"system":{{"cpu":{{"total":{{"pct":{:.4}}}}}}}}}"#,
+                    0.05 + (i % 4) as f64 * 0.01,
+                    0.05 + (i % 4) as f64 * 0.01
+                ),
+            ));
+        }
+        let mut b_rows = g_rows.clone();
+        // Brief 5-line CPU spike (e.g. password cracking burst) out of 55 lines.
+        for i in 0..5 {
+            b_rows.push((
+                Some((50 + i) as i64 * 1000),
+                Some("metricbeat".into()),
+                r#"{"host":{"cpu":{"pct":0.88}},"system":{"cpu":{"total":{"pct":0.88}}}}"#.into(),
+            ));
+        }
+        let g = file(&mut d, 0, &g_rows);
+        let b = file(&mut d, 1, &b_rows);
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        assert_eq!(s.items.len(), 1, "{:#?}", s.items);
+        assert_eq!(s.items[0].category, DiffCategory::NumericDrift);
+        assert!(
+            s.items[0].template.numeric_drifts.len() >= 2,
+            "both host.cpu.pct and depth-4 system.cpu.total.pct should drift"
+        );
     }
 
     #[test]

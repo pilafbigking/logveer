@@ -56,6 +56,7 @@ pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
         Some(b'<') => parse_syslog(b).or_else(|| parse_xml_event_prefix(line)),
         Some(b'{') => parse_json_prefix(line),
         Some(b'0'..=b'9') => parse_dated(b, 0)
+            .or_else(|| parse_redis(b))
             .or_else(|| parse_clf_access(b))
             .or_else(|| parse_source_prefixed(b))
             .or_else(|| parse_embedded_epoch(b)),
@@ -63,7 +64,9 @@ pub fn parse_line_prefix(line: &str) -> ParsedPrefix {
         Some(b'A'..=b'Z') => parse_rfc3164_body(b, 0)
             .or_else(|| parse_logcat_brief(b, 0))
             .or_else(|| parse_source_prefixed(b)),
-        Some(_) => parse_clf_access(b).or_else(|| parse_source_prefixed(b)),
+        Some(_) => parse_auditd_prefix(b)
+            .or_else(|| parse_clf_access(b))
+            .or_else(|| parse_source_prefixed(b)),
         _ => None,
     };
     let mut p = parsed.unwrap_or_default();
@@ -337,6 +340,49 @@ fn parse_short_year_date(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     Some((epoch_ms(2000 + yy as i64, mo, d, h, mi, s, ms)?, end))
 }
 
+/// MySQL / MariaDB 6-digit short date `YYMMDD [ H|HH]:MM:SS[.fff]`
+/// (e.g. `161209 13:08:33` or `191015  9:46:45`).
+fn parse_mysql_yymmdd(b: &[u8], pos: usize) -> Option<(i64, usize)> {
+    let yy = digits(b, pos, 2)?;
+    let mo = digits(b, pos + 2, 2)?;
+    let d = digits(b, pos + 4, 2)?;
+    if b.get(pos + 6) != Some(&b' ') {
+        return None;
+    }
+    let mut p = pos + 7;
+    if b.get(p) == Some(&b' ') {
+        p += 1;
+    }
+    let (h, p) = digits_1_2(b, p)?;
+    if b.get(p) != Some(&b':') {
+        return None;
+    }
+    let mi = digits(b, p + 1, 2)?;
+    if b.get(p + 3) != Some(&b':') {
+        return None;
+    }
+    let s = digits(b, p + 4, 2)?;
+    let mut end = p + 6;
+    let mut ms = 0u32;
+    if matches!(b.get(end), Some(b'.' | b',')) && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+        let start = end;
+        while end < b.len() && b[end].is_ascii_digit() && end - start < 9 {
+            if end - start < 3 {
+                ms = ms * 10 + (b[end] - b'0') as u32;
+            }
+            end += 1;
+        }
+        for _ in (end - start)..3 {
+            ms *= 10;
+        }
+    }
+    if b.get(end).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    Some((epoch_ms(2000 + yy as i64, mo, d, h, mi, s, ms)?, end))
+}
+
 /// Compact `YYMMDD HHMMSS` (e.g. HDFS `081109 203615`).
 fn parse_compact_yymmdd(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     let yy = digits(b, pos, 2)?;
@@ -558,6 +604,83 @@ fn parse_epoch(b: &[u8], pos: usize) -> Option<(i64, usize)> {
     }
 }
 
+/// Redis log lines:
+/// - Redis 4+: `26571:M 27 Dec 2018 11:19:18.874 * msg`
+/// - Redis 3:  `4961:M 30 May 12:50:13.457 * msg`
+/// - Redis 1/2: `30 May 10:03:19 - msg`
+fn parse_redis(b: &[u8]) -> Option<ParsedPrefix> {
+    let mut p = 0usize;
+    let mut pid = None;
+    if let Some((n, end)) = number(b, 0)
+        && b.get(end) == Some(&b':')
+        && matches!(b.get(end + 1), Some(b'M' | b'S' | b'C' | b'X'))
+        && b.get(end + 2) == Some(&b' ')
+    {
+        pid = Some(n);
+        p = skip_spaces(b, end + 3);
+    }
+    let (d, p) = digits_1_2(b, p)?;
+    if b.get(p) != Some(&b' ') {
+        return None;
+    }
+    let mon_pos = p + 1;
+    let mon = b.get(mon_pos..mon_pos + 3)?;
+    let mo = MONTHS.iter().position(|m| &m[..] == mon)? as u32 + 1;
+    if b.get(mon_pos + 3) != Some(&b' ') {
+        return None;
+    }
+    let after_mon = skip_spaces(b, mon_pos + 4);
+    let (y, time_pos) = if let Some(yr) = digits(b, after_mon, 4)
+        && (1970..=2100).contains(&yr)
+        && b.get(after_mon + 4) == Some(&b' ')
+    {
+        (yr as i64, skip_spaces(b, after_mon + 5))
+    } else {
+        (DEFAULT_YEAR, after_mon)
+    };
+    let (h, mi, s, ms, end) = parse_time(b, time_pos)?;
+    if !matches!(b.get(end), None | Some(b' ' | b'\t')) {
+        return None;
+    }
+    let ts = epoch_ms(y, mo, d, h, mi, s, ms)?;
+    let mut msg = skip_ws(b, end);
+    if matches!(b.get(msg), Some(b'*' | b'#' | b'-' | b'.'))
+        && matches!(b.get(msg + 1), None | Some(b' ' | b'\t'))
+    {
+        msg = skip_ws(b, msg + 1);
+    }
+    Some(ParsedPrefix {
+        ts_ms: Some(ts),
+        pid,
+        tid: None,
+        module: None,
+        message_start: msg,
+    })
+}
+
+/// Linux `auditd` line: `type=SYSCALL msg=audit(1642724221.475:149): ...`.
+/// Keeps `message_start = 0` so `type=...` stays part of the Drain template.
+fn parse_auditd_prefix(b: &[u8]) -> Option<ParsedPrefix> {
+    if !b.starts_with(b"type=") {
+        return None;
+    }
+    let limit = b.len().min(64);
+    let needle = b"msg=audit(";
+    let idx = memchr::memmem::find(&b[..limit], needle)?;
+    let ep_start = idx + needle.len();
+    let (ts, ep_end) = parse_epoch(b, ep_start)?;
+    if b.get(ep_end) != Some(&b':') {
+        return None;
+    }
+    Some(ParsedPrefix {
+        ts_ms: Some(ts),
+        pid: None,
+        tid: None,
+        module: Some("auditd".to_owned()),
+        message_start: 0,
+    })
+}
+
 /// Lines that start with a date-time (optionally inside `[` `]`).
 fn parse_dated(b: &[u8], start: usize) -> Option<ParsedPrefix> {
     let (ts, mut pos, iso, from_epoch) = if let Some((ts, end)) = parse_iso(b, start) {
@@ -565,6 +688,8 @@ fn parse_dated(b: &[u8], start: usize) -> Option<ParsedPrefix> {
     } else if let Some((ts, end)) = parse_short_year_date(b, start) {
         (ts, end, false, false)
     } else if let Some((ts, end)) = parse_compact_yyyymmdd(b, start) {
+        (ts, end, false, false)
+    } else if let Some((ts, end)) = parse_mysql_yymmdd(b, start) {
         (ts, end, false, false)
     } else if let Some((ts, end)) = parse_compact_yymmdd(b, start) {
         (ts, end, false, false)
@@ -976,15 +1101,35 @@ const LEVELS: [&[u8]; 14] = [
     b"ALERT",
 ];
 
+const TZ_ABBREVS: [&[u8]; 34] = [
+    b"UTC", b"GMT", b"CET", b"CEST", b"EET", b"EEST", b"WET", b"WEST", b"BST", b"IST", b"JST",
+    b"KST", b"CST", b"CDT", b"EST", b"EDT", b"MST", b"MDT", b"PST", b"PDT", b"AKST", b"AKDT",
+    b"HST", b"AEST", b"AEDT", b"ACST", b"AWST", b"NZST", b"NZDT", b"SGT", b"HKT", b"MSK", b"BRT",
+    b"SAST",
+];
+
+fn is_tz_abbrev(w: &[u8]) -> bool {
+    TZ_ABBREVS.contains(&w)
+}
+
 fn is_level(w: &[u8]) -> bool {
     LEVELS.contains(&w)
 }
 
-/// After a timestamp: up to a few `LEVEL`, `[module]` / `[pid]`, `pid` tokens,
+/// After a timestamp: optional abbreviated timezone (e.g. PostgreSQL `UTC`/`CEST`),
+/// then up to a few `LEVEL`, `[module]` / `[pid]`, `pid` tokens,
 /// or the Python `- name - LEVEL - ` run.
 fn parse_generic_tail(b: &[u8], pos: usize) -> ParsedPrefix {
     let mut out = ParsedPrefix::default();
     let mut p = skip_ws(b, pos);
+    // Strip abbreviated timezone immediately following the timestamp (e.g. `UTC`, `CEST`).
+    let tz_end = p + b[p..].iter().take_while(|c| c.is_ascii_uppercase()).count();
+    if tz_end > p
+        && is_tz_abbrev(&b[p..tz_end])
+        && matches!(b.get(tz_end), None | Some(b' ' | b'\t'))
+    {
+        p = skip_ws(b, tz_end);
+    }
     // Optional `|`/`:`/`,` separator straight after the timestamp (including CSV `,val`).
     if matches!(b.get(p), Some(b'|' | b':' | b',')) && b.get(p + 1) == Some(&b' ') {
         p = skip_ws(b, p + 1);
@@ -1211,6 +1356,7 @@ fn parse_json_ts_value(v: &serde_json::Value) -> Option<i64> {
                 None
             }
         }
+        serde_json::Value::Object(map) => map.get("$date").and_then(parse_json_ts_value),
         _ => None,
     }
 }
@@ -1246,6 +1392,57 @@ mod tests {
         assert_eq!(ms(1970, 1, 1, 0, 0, 0, 0), 0);
         assert_eq!(ms(2024, 12, 5, 10, 0, 0, 0), 1_733_392_800_000);
         assert_eq!(ms(2000, 2, 29, 0, 0, 0, 0), 951_782_400_000);
+    }
+
+    #[test]
+    fn wave2_redis_mysql_pg_auditd_mongo_formats() {
+        // 1. Redis 4/5/6/7, Redis 3, Redis 1/2
+        let r5 = "26571:M 27 Dec 2018 11:19:18.874 * Synchronization with replica succeeded";
+        let pr5 = parse_line_prefix(r5);
+        assert_eq!(pr5.ts_ms, Some(ms(2018, 12, 27, 11, 19, 18, 874)));
+        assert_eq!(pr5.pid, Some(26571));
+        assert_eq!(msg(r5, &pr5), "Synchronization with replica succeeded");
+
+        let r3 = "4961:M 30 May 12:50:13.457 * Increased maximum number of open files";
+        let pr3 = parse_line_prefix(r3);
+        assert_eq!(pr3.ts_ms, Some(ms(2000, 5, 30, 12, 50, 13, 457)));
+        assert_eq!(pr3.pid, Some(4961));
+        assert_eq!(msg(r3, &pr3), "Increased maximum number of open files");
+
+        let r1 = "30 May 10:03:19 - Server started, Redis version 1.2.6";
+        let pr1 = parse_line_prefix(r1);
+        assert_eq!(pr1.ts_ms, Some(ms(2000, 5, 30, 10, 3, 19, 0)));
+        assert_eq!(msg(r1, &pr1), "Server started, Redis version 1.2.6");
+
+        // 2. MySQL / MariaDB 6-digit YYMMDD (including double-space single-digit hour)
+        let my1 = "161209 13:08:33 mysqld_safe Starting mysqld daemon";
+        let pmy1 = parse_line_prefix(my1);
+        assert_eq!(pmy1.ts_ms, Some(ms(2016, 12, 9, 13, 8, 33, 0)));
+        assert_eq!(msg(my1, &pmy1), "mysqld_safe Starting mysqld daemon");
+
+        let my2 = "191015  9:46:45\t    13 Query\tSHOW STATUS";
+        let pmy2 = parse_line_prefix(my2);
+        assert_eq!(pmy2.ts_ms, Some(ms(2019, 10, 15, 9, 46, 45, 0)));
+        assert!(msg(my2, &pmy2).starts_with("13 Query"));
+
+        // 3. PostgreSQL abbreviated timezone stripped cleanly
+        let pg = "2020-04-15 12:02:55.244 CEST [23922] LOG:  database system was shut down";
+        let ppg = parse_line_prefix(pg);
+        assert_eq!(ppg.ts_ms, Some(ms(2020, 4, 15, 12, 2, 55, 244)));
+        assert_eq!(ppg.pid, Some(23922));
+        assert_eq!(msg(pg, &ppg), "LOG:  database system was shut down");
+
+        // 4. Linux auditd embedded epoch
+        let au = r#"type=USER_ACCT msg=audit(1642724221.475:149): pid=1716 uid=0 msg='ok'"#;
+        let pau = parse_line_prefix(au);
+        assert_eq!(pau.ts_ms, Some(1_642_724_221_475));
+        assert_eq!(pau.module.as_deref(), Some("auditd"));
+        assert_eq!(pau.message_start, 0);
+
+        // 5. MongoDB 4.4+ JSON {"$date": ...}
+        let mg = r#"{"t":{"$date":"2021-03-22T21:21:20.349+00:00"},"s":"I","c":"STORAGE","msg":"ok"}"#;
+        let pmg = parse_line_prefix(mg);
+        assert_eq!(pmg.ts_ms, Some(ms(2021, 3, 22, 21, 21, 20, 349)));
     }
 
     #[test]

@@ -530,7 +530,7 @@ fn flatten_json_value(
     msgs: &mut Vec<(String, String)>,
 ) {
     match val {
-        serde_json::Value::Object(map) if depth < 3 => {
+        serde_json::Value::Object(map) if depth < 5 => {
             for (k, v) in map {
                 if depth == 0 && is_json_ts_key(k) {
                     continue;
@@ -1064,7 +1064,8 @@ fn is_variable(tok: &str) -> bool {
     b.len() >= 6 && digits >= 2 && hex == b.len()
 }
 
-/// Leading number with an optional short unit: `42`, `-3.5`, `120ms`, `98%`.
+/// Leading number (including scientific notation like `2.0E-4`) with an
+/// optional short unit: `42`, `-3.5`, `120ms`, `98%`, `2.0E-4`.
 fn parse_number(tok: &str) -> Option<f64> {
     let t = tok.trim_matches(|c: char| ",;()[]{}\"'<>".contains(c));
     let b = t.as_bytes();
@@ -1082,6 +1083,20 @@ fn parse_number(tok: &str) -> Option<f64> {
     }
     if i == start_digits || !b[start_digits].is_ascii_digit() {
         return None;
+    }
+    // Optional scientific notation exponent: `e-4`, `E+3`, `e5`.
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let mut e = i + 1;
+        if matches!(b.get(e), Some(b'+' | b'-')) {
+            e += 1;
+        }
+        let exp_start = e;
+        while e < b.len() && b[e].is_ascii_digit() {
+            e += 1;
+        }
+        if e > exp_start {
+            i = e;
+        }
     }
     let unit = &t[i..];
     if unit.len() > 4 || !unit.bytes().all(|c| c.is_ascii_alphabetic() || c == b'%') {
@@ -1431,6 +1446,8 @@ mod tests {
         assert_eq!(parse_number("12ms"), Some(12.0));
         assert_eq!(parse_number("-3.5"), Some(-3.5));
         assert_eq!(parse_number("98%,"), Some(98.0));
+        assert_eq!(parse_number("2.0E-4"), Some(0.0002));
+        assert_eq!(parse_number("1.5e+3"), Some(1500.0));
         assert_eq!(parse_number("0x1f"), None);
         assert_eq!(parse_number("12ab34"), None);
         assert_eq!(parse_number("abc"), None);

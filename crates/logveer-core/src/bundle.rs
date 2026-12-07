@@ -890,6 +890,24 @@ fn try_expand_nsg_record(item: &serde_json::Value, out: &mut Vec<u8>) -> bool {
                     continue;
                 };
                 let parts: Vec<&str> = raw.split(',').collect();
+                let proto = match parts.get(5).copied() {
+                    Some("T") => "TCP",
+                    Some("U") => "UDP",
+                    Some(x) => x,
+                    None => "",
+                };
+                let dir = match parts.get(6).copied() {
+                    Some("I") => "inbound",
+                    Some("O") => "outbound",
+                    Some(x) => x,
+                    None => "",
+                };
+                let decision = match parts.get(7).copied() {
+                    Some("A") => "allow",
+                    Some("D") => "denied",
+                    Some(x) => x,
+                    None => "",
+                };
                 let ev = if parts.len() >= 8 {
                     serde_json::json!({
                         "time": parts[0].parse::<i64>().ok().map(serde_json::Value::from).unwrap_or_else(|| serde_json::Value::String(rec_time.to_owned())),
@@ -900,9 +918,9 @@ fn try_expand_nsg_record(item: &serde_json::Value, out: &mut Vec<u8>) -> bool {
                         "dst_ip": parts[2],
                         "src_port": parts[3],
                         "dst_port": parts[4],
-                        "proto": parts[5],
-                        "dir": parts[6],
-                        "decision": parts[7],
+                        "proto": proto,
+                        "dir": dir,
+                        "decision": decision,
                     })
                 } else {
                     serde_json::json!({
