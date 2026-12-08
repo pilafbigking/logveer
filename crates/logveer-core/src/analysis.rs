@@ -244,15 +244,34 @@ impl Analysis {
                 files.push(input.index(&opt(i), &opts.decoders, &mut drain)?);
             }
         } else if opts.filter.is_empty() && use_3gpp {
+            let mut fulls = Vec::with_capacity(n_good + 1);
             for (i, input) in inputs.enumerate() {
-                let full = input.index(&opt(i), &opts.decoders, &mut NoTemplates)?;
+                fulls.push(input.index(&opt(i), &opts.decoders, &mut NoTemplates)?);
+            }
+            let mut canon_files = Vec::with_capacity(fulls.len());
+            let mut canon_stats = Vec::with_capacity(fulls.len());
+            for (i, full) in fulls.iter().enumerate() {
                 let o = IndexOptions {
                     progress: None,
                     ..opt(i)
                 };
                 let (f, stat) = index_3gpp_canonical(full, &o, &mut drain)?;
-                filter_stats.push(stat);
-                files.push(f);
+                canon_stats.push(stat);
+                canon_files.push(f);
+            }
+            if canon_stats.iter().all(|s| s.kept_entries == 0) {
+                // No 3GPP signaling found in any file: fall back to raw clustering
+                // so `--profile 3gpp` never returns a silent blank diff.
+                for (i, full) in fulls.into_iter().enumerate() {
+                    let o = IndexOptions {
+                        progress: None,
+                        ..opt(i)
+                    };
+                    files.push(re_index_raw_entries(&full, &o, &mut drain)?);
+                }
+            } else {
+                filter_stats = canon_stats;
+                files = canon_files;
             }
         } else {
             // Pass 1: split every file into entries (templates not needed).
@@ -779,16 +798,40 @@ fn index_filtered(
     Ok((f, stat))
 }
 
+fn re_index_raw_entries(
+    full: &IndexedLogFile,
+    o: &IndexOptions,
+    drain: &mut Drain,
+) -> Result<IndexedLogFile> {
+    let n = full.entry_offsets.len();
+    let texts = indexer::read_entry_texts(full, 0, n)?;
+    let mut bytes = Vec::new();
+    let mut line_map = Vec::new();
+    for (i, t) in texts.iter().enumerate() {
+        let start = full.entry_raw_line_no[i];
+        for (k, line) in (0u32..).zip(t.split('\n')) {
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.push(b'\n');
+            line_map.push(start + k);
+        }
+    }
+    let mut f = indexer::index_bytes(&full.meta.path, bytes, o, drain)?;
+    for l in &mut f.entry_raw_line_no {
+        *l = line_map.get(*l as usize - 1).copied().unwrap_or(*l);
+    }
+    Ok(f)
+}
+
 /// Normalize each entry through [`crate::modem::canonicalize_3gpp_entry`] so
 /// Qualcomm, MediaTek, and Apple modem logs align on standard 3GPP signaling
 /// while preserving original 1-based line numbers and timestamps.
 fn index_3gpp_canonical(
-    full: IndexedLogFile,
+    full: &IndexedLogFile,
     o: &IndexOptions,
     drain: &mut Drain,
 ) -> Result<(IndexedLogFile, FilterStat)> {
     let n = full.entry_offsets.len();
-    let texts = indexer::read_entry_texts(&full, 0, n)?;
+    let texts = indexer::read_entry_texts(full, 0, n)?;
     let mut bytes = Vec::new();
     let mut line_map = Vec::new();
     let mut kept = 0usize;
@@ -811,13 +854,21 @@ fn index_3gpp_canonical(
             }
             let ts_str = format!("{secs}.{ms:03} [3GPP] ");
             bytes.extend_from_slice(ts_str.as_bytes());
+        } else {
+            bytes.extend_from_slice(b"[3GPP] ");
         }
         bytes.extend_from_slice(canon.as_bytes());
         bytes.push(b'\n');
         line_map.push(full.entry_raw_line_no[i]);
     }
     let name = full.meta.path.clone();
-    let mut f = indexer::index_bytes(&name, bytes, o, drain)?;
+    // Never merge consecutive canonical [3GPP] lines (e.g. untimestamped lines
+    // onto a preceding timestamped line), keeping 1:1 alignment with `line_map`.
+    let o3 = IndexOptions {
+        max_lines_per_entry: 0,
+        ..o.clone()
+    };
+    let mut f = indexer::index_bytes(&name, bytes, &o3, drain)?;
     for l in &mut f.entry_raw_line_no {
         *l = line_map.get(*l as usize - 1).copied().unwrap_or(*l);
     }
@@ -878,5 +929,56 @@ mod tests {
         assert!(!names_app("pkg=org.com.android.chrome", a));
         assert!(!names_app("nothing here", a));
         assert!(!names_app("anything", ""));
+    }
+
+    #[test]
+    fn profile_3gpp_does_not_merge_lines_and_falls_back_when_no_3gpp_events() {
+        use super::{Analysis, AnalysisOptions, Input};
+
+        // 1. Canonical lines with mixed timestamps must not merge together.
+        let good = b"2026-01-01 10:00:00.000 RRCConnectionSetupComplete\n";
+        let bad = b"2026-01-01 10:00:00.000 RRCConnectionSetupComplete\n\
+                    I/MAC( 123): Random Access Problem on PRACH\n\
+                    E/RRC( 123): Radio Link Failure\n";
+        let opts = AnalysisOptions {
+            profile: Some("3gpp".into()),
+            ..Default::default()
+        };
+        let a = Analysis::open(
+            vec![Input::Bytes {
+                name: "good.log".into(),
+                bytes: good.to_vec(),
+            }],
+            Input::Bytes {
+                name: "bad.log".into(),
+                bytes: bad.to_vec(),
+            },
+            &opts,
+        )
+        .unwrap();
+        let bad_file = a.file(super::FileRef::Bad).unwrap();
+        assert_eq!(bad_file.entry_offsets.len(), 3);
+
+        // 2. Non-3GPP logs with `--profile 3gpp` must fall back instead of empty diff.
+        let non_g = b"2026-01-01 10:00:00 INFO server started\n";
+        let non_b = b"2026-01-01 10:00:00 INFO server started\n\
+                      2026-01-01 10:00:01 ERROR out of memory\n";
+        let b = Analysis::open(
+            vec![Input::Bytes {
+                name: "g.log".into(),
+                bytes: non_g.to_vec(),
+            }],
+            Input::Bytes {
+                name: "b.log".into(),
+                bytes: non_b.to_vec(),
+            },
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            !b.diff(&crate::diff_engine::DiffConfig::default())
+                .items
+                .is_empty()
+        );
     }
 }

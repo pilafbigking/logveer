@@ -376,12 +376,34 @@ fn match_3gpp_event(lower: &str) -> Option<(&'static str, &'static str)> {
         return Some(("NAS", "PDU_SESSION_RELEASE"));
     }
 
-    // --- 5G Core / RAN Control Plane (NGAP, S1AP, F1AP, PFCP, GTP, SCTP) ---
+    // --- O-RAN E2AP / F1AP / XnAP & 5G Core / RAN Control Plane ---
+    if lower.contains("e2setupfailure")
+        || lower.contains("e2 setup failure")
+        || lower.contains("e2setup response failure")
+        || lower.contains("e2 setup response failure")
+        || (lower.contains("e2setup") && (lower.contains("fail") || lower.contains("reject")))
+    {
+        return Some(("E2AP", "E2_SETUP_FAILURE"));
+    }
+    if lower.contains("e2setupresponse") || lower.contains("e2 setup response") {
+        return Some(("E2AP", "E2_SETUP_OK"));
+    }
+    if lower.contains("ricsubscriptionfailure") || lower.contains("ric subscription failure") {
+        return Some(("E2AP", "RIC_SUBSCRIPTION_FAILURE"));
+    }
+    if lower.contains("f1setupfailure") || lower.contains("f1 setup failure") {
+        return Some(("F1AP", "F1_SETUP_FAILURE"));
+    }
+    if lower.contains("uecontextsetupfailure") || lower.contains("ue context setup failure") {
+        return Some(("F1AP", "UE_CTX_SETUP_FAILURE"));
+    }
+    if lower.contains("xnsetupfailure") || lower.contains("xn setup failure") {
+        return Some(("XNAP", "XN_SETUP_FAILURE"));
+    }
     if lower.contains("ngsetupfailure")
         || lower.contains("ng setup failure")
         || lower.contains("s1setupfailure")
         || lower.contains("s1 setup failure")
-        || lower.contains("f1setupfailure")
     {
         return Some(("NGAP", "SETUP_FAILURE"));
     }
@@ -682,17 +704,76 @@ fn extract_cause(lower: &str) -> Option<String> {
                 continue;
             }
             let rest = &lower[after_idx..];
+            let delim = rest.as_bytes().first().copied().unwrap_or(b' ');
             let rest = rest.trim_start_matches([' ', '\t', '=', ':', '#', '(']);
             let tok: String = rest
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
                 .collect();
-            if !tok.is_empty() && tok.len() <= 24 {
+            if !tok.is_empty() && tok.len() <= 24 && !is_cause_stopword(&tok) {
+                // When bare "cause" is followed by whitespace in prose (e.g. "cause maximum",
+                // "cause of", "cause radio_link_failure"), require a digit, `-`, or `_`.
+                if key == "cause"
+                    && matches!(delim, b' ' | b'\t')
+                    && !tok
+                        .bytes()
+                        .any(|b| b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+                {
+                    continue;
+                }
                 return Some(tok);
             }
         }
     }
     None
+}
+
+fn is_cause_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "of" | "the"
+            | "a"
+            | "an"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "to"
+            | "by"
+            | "in"
+            | "for"
+            | "on"
+            | "at"
+            | "from"
+            | "with"
+            | "that"
+            | "this"
+            | "it"
+            | "be"
+            | "not"
+            | "maximum"
+            | "minimum"
+            | "all"
+            | "any"
+            | "no"
+            | "has"
+            | "have"
+            | "can"
+            | "will"
+            | "would"
+            | "could"
+            | "should"
+            | "may"
+            | "might"
+            | "due"
+            | "into"
+            | "more"
+            | "less"
+            | "high"
+            | "low"
+            | "new"
+            | "old"
+    )
 }
 
 /// Extract RF measurement KPIs (`rsrp`, `rsrq`, `sinr`, `rssi`) within valid
@@ -830,6 +911,23 @@ mod tests {
         assert_eq!(
             canonicalize_3gpp_entry("AT+C5GREG: 1,3 ss_rsrp=-98 ss_sinr=12.5").as_deref(),
             Some("NAS:REGISTRATION_REJECT ss_rsrp=-98 ss_sinr=12.5")
+        );
+    }
+
+    #[test]
+    fn hardens_cause_extraction_and_maps_oran_e2ap_f1ap() {
+        // Must not treat English prose "cause maximum" as `cause=maximum`.
+        assert_eq!(
+            canonicalize_3gpp_entry("PHY: Radio Link Failure cause maximum retx").as_deref(),
+            Some("RRC:RRC_RLF")
+        );
+        assert_eq!(
+            canonicalize_3gpp_entry("RIC: E2setup Response Failure from gNB").as_deref(),
+            Some("E2AP:E2_SETUP_FAILURE")
+        );
+        assert_eq!(
+            canonicalize_3gpp_entry("DU: F1SetupFailure cause=21").as_deref(),
+            Some("F1AP:F1_SETUP_FAILURE cause=21")
         );
     }
 }

@@ -23,6 +23,9 @@ sha2.workspace = true
 evtx.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true
+lzma-rs.workspace = true
+bzip2-rs.workspace = true
+ruzstd.workspace = true
 
 [dev-dependencies]
 # Integration tests in tests/ use the testutil helpers.

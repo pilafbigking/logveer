@@ -306,6 +306,7 @@ fn analyze(
     }
     let mut pending: Vec<Pending> = Vec::new();
     let mut first_div: Option<usize> = None;
+    let mut first_div_meaningful: Option<usize> = None;
     let mut spike_div: Option<usize> = None;
 
     for t in tids {
@@ -360,11 +361,19 @@ fn analyze(
             }
         };
 
+        let pattern = drain.template_pattern(t).to_owned();
         let bad_tc = bad.counts.get(&t);
         if category == DiffCategory::OnlyInBad
             && let Some(c) = bad_tc
         {
             first_div = Some(first_div.map_or(c.first, |d: usize| d.min(c.first)));
+            if looks_like_error(&pattern)
+                || looks_like_code_crash(&pattern)
+                || !looks_like_env_or_banner_noise(&pattern)
+            {
+                first_div_meaningful =
+                    Some(first_div_meaningful.map_or(c.first, |d: usize| d.min(c.first)));
+            }
         }
         if category == DiffCategory::FreqSpike {
             // Occurrence number at which the bad file exceeds every baseline.
@@ -397,7 +406,7 @@ fn analyze(
         pending.push(Pending {
             template: LogTemplate {
                 template_id: t,
-                pattern: drain.template_pattern(t).to_owned(),
+                pattern,
                 good_count,
                 good_file_coverage: coverage,
                 good_total_files: goods.len(),
@@ -453,16 +462,32 @@ fn analyze(
     let hint_focus = hint_target_ms.and_then(|t| hint::closest_entry_for_time(bad_file, t));
     let hint_terms = active_hint.map(|h| hint::extract_hint_terms(&h.description));
 
-    let first_divergence = first_div.or(spike_div);
+    let first_divergence = first_div_meaningful.or(first_div).or(spike_div);
     let mut items: Vec<TemplateDiffItem> = pending
         .into_iter()
         .map(|p| {
             let mut s = p.base;
-            if looks_like_error(&p.template.pattern) {
+            let is_err = looks_like_error(&p.template.pattern);
+            let is_crash = looks_like_code_crash(&p.template.pattern);
+            if is_err {
                 s *= 1.5;
             }
-            if p.category == DiffCategory::OnlyInBad && looks_like_code_crash(&p.template.pattern) {
-                s *= 1.25;
+            if is_crash {
+                if p.category == DiffCategory::OnlyInBad {
+                    s *= 1.45;
+                } else if p.category == DiffCategory::FreqSpike {
+                    s *= 1.3;
+                }
+            }
+            if !is_err
+                && !is_crash
+                && matches!(
+                    p.category,
+                    DiffCategory::OnlyInBad | DiffCategory::OnlyInGood
+                )
+                && looks_like_env_or_banner_noise(&p.template.pattern)
+            {
+                s *= 0.45;
             }
             if let (Some(d), Some(f)) = (first_divergence, p.template.first_bad_entry) {
                 s *= 1.0 + 1.0 / (1.0 + f.abs_diff(d) as f32 / 50.0);
@@ -809,12 +834,102 @@ fn looks_like_code_crash(pattern: &str) -> bool {
         "nullpointerexception",
         "outofmemoryerror",
         "segfault",
+        "segmentation fault",
+        "sigsegv",
+        "sigabrt",
+        "sigbus",
+        "sigfpe",
+        "sigill",
+        "sigkill",
+        "received signal",
+        "core dumped",
+        "bus error",
+        "floating point exception",
+        "stack overflow",
+        "double free",
+        "use-after-free",
+        "heap-buffer-overflow",
+        "addresssanitizer",
+        "undefinedbehaviorsanitizer",
+        "threadsanitizer",
+        "leaksanitizer",
+        "assertion",
+        "assert(",
+        "deadlock",
+        "hung_task",
+        "kernel panic",
+        "call trace:",
+        "general protection fault",
+        "oops:",
+        "bug: unable to handle",
+        "out of memory",
+        "oom-killer",
+        "vk_error_",
+        "device_lost",
+        "error_device_lost",
+        "gpu hang",
+        "gpu reset",
+        "shader compilation",
+        "gl_invalid",
+        "dxgi_error",
+        "nvlddmkm",
+        "amdgpu: ring",
+        "econnrefused",
+        "econnreset",
+        "etimedout",
+        "enospc",
+        "eacces",
+        "enomem",
+        "no space left",
+        "broken pipe",
+        "too many open files",
         "shutting down",
         "error opening",
         "connection refused",
     ];
     let p = pattern.to_ascii_lowercase();
     CRASH_WORDS.iter().any(|w| p.contains(w))
+}
+
+fn looks_like_env_or_banner_noise(pattern: &str) -> bool {
+    const NOISE_MARKERS: &[&str] = &[
+        "compile-time info",
+        "compiled with",
+        "built with",
+        "built on",
+        "compiler:",
+        "bit width:",
+        "running on ",
+        "operating system:",
+        "command line:",
+        "cmdline:",
+        "git commit",
+        "git clone",
+        "build_id",
+        "build date",
+        "vulkan instance",
+        "vk_khr_",
+        "vk_ext_",
+        "gl_ext_",
+        "gl_arb_",
+        "opengl vendor",
+        "opengl renderer",
+        "gl_extensions",
+        "available extensions",
+        "device extensions",
+        "physical device",
+        "driver version:",
+        "scheduler metrics:",
+        "total_dl_brate",
+        "nof_prbs=",
+        "cell scheduler",
+    ];
+    let trimmed = pattern.trim_start();
+    if trimmed.starts_with("# ") || trimmed.starts_with("$ ") {
+        return true;
+    }
+    let p = trimmed.to_ascii_lowercase();
+    NOISE_MARKERS.iter().any(|m| p.contains(m))
 }
 
 fn looks_like_error(pattern: &str) -> bool {
@@ -1457,6 +1572,40 @@ mod tests {
             s2.items
                 .iter()
                 .any(|i| i.template.pattern.contains("FATAL: boot loop error"))
+        );
+    }
+
+    #[test]
+    fn crash_ranks_above_compile_banner_and_skips_banner_divergence() {
+        let mut d = Drain::new(DrainConfig::default());
+        let mut g_rows: Vec<(Option<i64>, Option<String>, String)> = vec![(
+            Some(0),
+            None,
+            "Compile-time info: Bit width: 64-bit Compiler: GCC 12".into(),
+        )];
+        let mut b_rows: Vec<(Option<i64>, Option<String>, String)> = vec![(
+            Some(0),
+            None,
+            "Compile-time info: Bit width: 64-bit Compiler: GCC 13".into(),
+        )];
+        for i in 1..400 {
+            let row = (Some(i), None, format!("frame {i} rendered ok"));
+            g_rows.push(row.clone());
+            b_rows.push(row);
+        }
+        b_rows.push((
+            Some(400),
+            None,
+            "Thread 1 received signal SIGABRT, Aborted at VK_ERROR_DEVICE_LOST".into(),
+        ));
+        let gf = file(&mut d, 0, &g_rows);
+        let bf = file(&mut d, 1, &b_rows);
+        let s = diff(&[gf], &bf, &d, &DiffConfig::default());
+        assert_eq!(s.first_divergence_bad_entry, Some(400));
+        assert!(
+            s.items[0].template.pattern.contains("SIGABRT"),
+            "expected SIGABRT #1, got {:?}",
+            s.items[0].template.pattern
         );
     }
 }

@@ -24,6 +24,9 @@ sha2 = "0.10"
 evtx = { version = "0.8", default-features = false }
 encoding_rs = "0.8"
 chardetng = "0.1"
+lzma-rs = "0.3"
+bzip2-rs = "0.1"
+ruzstd = "0.7"
 
 [profile.release]
 lto = "thin"

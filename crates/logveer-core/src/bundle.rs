@@ -140,7 +140,9 @@ fn has_bare_cr(buf: &[u8]) -> bool {
         buf.len()
     };
     let mut i = 0;
-    while let Some(rel) = memchr::memchr(b'\r', &buf[i..limit]) {
+    while i < limit
+        && let Some(rel) = memchr::memchr(b'\r', &buf[i..limit])
+    {
         let pos = i + rel;
         if buf.get(pos + 1) != Some(&b'\n') {
             return true;
@@ -385,6 +387,31 @@ fn has_binary_ext(name: &str) -> bool {
     )
 }
 
+fn is_gzip_magic(head: &[u8]) -> bool {
+    head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
+}
+
+fn is_xz_magic(head: &[u8]) -> bool {
+    head.len() >= 6 && head[..6] == [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]
+}
+
+fn is_bz2_magic(head: &[u8]) -> bool {
+    head.len() >= 4 && &head[..3] == b"BZh" && matches!(head[3], b'1'..=b'9')
+}
+
+fn is_zst_magic(head: &[u8]) -> bool {
+    head.len() >= 4 && head[..4] == [0x28, 0xb5, 0x2f, 0xfd]
+}
+
+fn spool_xz_decompressed(reader: impl Read) -> Result<TempSpool> {
+    let (spool, file) = TempSpool::create()?;
+    let mut br = BufReader::with_capacity(64 << 10, reader);
+    let mut bw = BufWriter::with_capacity(256 << 10, file);
+    lzma_rs::xz_decompress(&mut br, &mut bw).map_err(|e| CoreError::Archive(format!("xz: {e}")))?;
+    bw.flush()?;
+    Ok(spool)
+}
+
 fn should_skip_rel_path(rel: &str, decoders: &[DecoderRule]) -> bool {
     if rel.split(['/', '\\']).any(|seg| {
         matches!(
@@ -397,6 +424,7 @@ fn should_skip_rel_path(rel: &str, decoders: &[DecoderRule]) -> bool {
     let p = Path::new(rel);
     if decoder::find_matching_rule(p, decoders).is_some()
         || decoder::is_evtx_path(p)
+        || decoder::is_pcap_path(p)
         || decoder::is_journal_path(p)
     {
         return false;
@@ -413,7 +441,15 @@ fn is_tar_header(buf: &[u8], path: &Path) -> bool {
     }
     let ext_tar = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
         let l = n.to_ascii_lowercase();
-        l.ends_with(".tar") || l.ends_with(".tar.gz") || l.ends_with(".tgz")
+        l.ends_with(".tar")
+            || l.ends_with(".tar.gz")
+            || l.ends_with(".tgz")
+            || l.ends_with(".tar.xz")
+            || l.ends_with(".txz")
+            || l.ends_with(".tar.bz2")
+            || l.ends_with(".tbz2")
+            || l.ends_with(".tar.zst")
+            || l.ends_with(".tzst")
     });
     if !ext_tar {
         return false;
@@ -463,6 +499,12 @@ fn copy_member_stream(
         sw.ensure_trailing_newline(w)?;
         return Ok(Some(w));
     }
+    if decoder::is_pcap_magic(&head[..n]) {
+        let chained = Cursor::new(head[..n].to_vec()).chain(reader);
+        let w = decoder::decode_pcap_reader(chained, &mut *sw)?;
+        sw.ensure_trailing_newline(w)?;
+        return Ok(Some(w));
+    }
     if decoder::is_journal_magic(&head[..n]) || decoder::is_journal_path(rel_p) {
         let spool = spool_head_and_reader(&head[..n], reader)?;
         let w = decoder::decode_journal(spool.path(), &mut *sw)?;
@@ -470,29 +512,25 @@ fn copy_member_stream(
         return Ok(Some(w));
     }
 
-    let is_gz = (n >= 2 && head[0] == 0x1f && head[1] == 0x8b)
-        || rel_path.to_ascii_lowercase().ends_with(".gz");
-    if is_gz && n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+    if is_gzip_magic(&head[..n]) {
         let chained = Cursor::new(head[..n].to_vec()).chain(reader);
-        let mut gz = MultiGzDecoder::new(chained);
-        let mut inner_head = [0u8; 8192];
-        let m = read_some(&mut gz, &mut inner_head)?;
-        if m == 0 {
-            return Ok(Some(0));
-        }
-        if decoder::is_evtx_magic(&inner_head[..m]) {
-            let spool = spool_head_and_reader(&inner_head[..m], gz)?;
-            let f = File::open(spool.path())?;
-            let w = decoder::decode_evtx_reader(BufReader::new(f), &mut *sw)?;
-            sw.ensure_trailing_newline(w)?;
-            return Ok(Some(w));
-        }
-        let Some(norm) = detect_text_norm(&inner_head[..m]) else {
-            return Ok(None);
-        };
-        let written = stream_normalize_text(&inner_head[..m], gz, norm, sw)?;
-        sw.ensure_trailing_newline(written)?;
-        return Ok(Some(written));
+        return copy_decompressed_member(MultiGzDecoder::new(chained), "gzip", sw);
+    }
+    if is_xz_magic(&head[..n]) {
+        let chained = Cursor::new(head[..n].to_vec()).chain(reader);
+        let spool = spool_xz_decompressed(chained)?;
+        let f = File::open(spool.path())?;
+        return copy_decompressed_member(BufReader::new(f), "xz", sw);
+    }
+    if is_bz2_magic(&head[..n]) {
+        let chained = Cursor::new(head[..n].to_vec()).chain(reader);
+        return copy_decompressed_member(bzip2_rs::DecoderReader::new(chained), "bz2", sw);
+    }
+    if is_zst_magic(&head[..n]) {
+        let chained = Cursor::new(head[..n].to_vec()).chain(reader);
+        let zst = ruzstd::StreamingDecoder::new(chained)
+            .map_err(|e| CoreError::Archive(format!("zst: {e}")))?;
+        return copy_decompressed_member(zst, "zst", sw);
     }
 
     let Some(norm) = detect_text_norm(&head[..n]) else {
@@ -514,7 +552,9 @@ pub fn normalize_member_name(rel_path: &str) -> String {
 
     loop {
         let before = s.len();
-        for ext in [".gz", ".log", ".txt", ".out", ".jsonl", ".ndjson"] {
+        for ext in [
+            ".gz", ".xz", ".bz2", ".zst", ".log", ".txt", ".out", ".jsonl", ".ndjson",
+        ] {
             if let Some(stripped) = s.strip_suffix(ext) {
                 s = stripped.to_owned();
             }
@@ -577,8 +617,11 @@ fn rotation_number(rel_path: &str) -> u32 {
         .next()
         .unwrap_or(rel_path)
         .to_ascii_lowercase();
-    if let Some(x) = s.strip_suffix(".gz") {
-        s = x.to_owned();
+    for suf in [".gz", ".xz", ".bz2", ".zst"] {
+        if let Some(x) = s.strip_suffix(suf) {
+            s = x.to_owned();
+            break;
+        }
     }
     if let Some(pos) = s.rfind(['.', '-', '_']) {
         let tail = &s[pos + 1..];
@@ -657,7 +700,7 @@ pub fn prepare_path_with_options(
     let n = read_some(&mut f, &mut head)?;
     f.seek(SeekFrom::Start(0))?;
 
-    if n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+    if n >= 2 && is_gzip_magic(&head[..n]) {
         let mut gz = MultiGzDecoder::new(BufReader::new(f));
         let mut inner = [0u8; 512];
         let m =
@@ -673,7 +716,70 @@ pub fn prepare_path_with_options(
                 decoders,
             );
         }
-        return prepare_single_gzip(BufReader::new(f2), &display_name, threshold);
+        return prepare_single_compressed(
+            MultiGzDecoder::new(BufReader::new(f2)),
+            "gzip",
+            &display_name,
+            threshold,
+        );
+    }
+
+    if is_xz_magic(&head[..n]) {
+        let spool = spool_xz_decompressed(BufReader::new(f))?;
+        let mut f2 = File::open(spool.path())?;
+        let mut inner = [0u8; 512];
+        let m = read_some(&mut f2, &mut inner)?;
+        f2.seek(SeekFrom::Start(0))?;
+        if is_tar_header(&inner[..m], path) {
+            return prepare_tar(
+                BufReader::new(f2),
+                "tar.xz",
+                &display_name,
+                threshold,
+                decoders,
+            );
+        }
+        return prepare_single_compressed(BufReader::new(f2), "xz", &display_name, threshold);
+    }
+
+    if is_bz2_magic(&head[..n]) {
+        let mut bz = bzip2_rs::DecoderReader::new(BufReader::new(f));
+        let mut inner = [0u8; 512];
+        let m =
+            read_some(&mut bz, &mut inner).map_err(|e| CoreError::Archive(format!("bz2: {e}")))?;
+        drop(bz);
+        let f2 = File::open(path)?;
+        if is_tar_header(&inner[..m], path) {
+            return prepare_tar(
+                bzip2_rs::DecoderReader::new(BufReader::new(f2)),
+                "tar.bz2",
+                &display_name,
+                threshold,
+                decoders,
+            );
+        }
+        return prepare_single_compressed(
+            bzip2_rs::DecoderReader::new(BufReader::new(f2)),
+            "bz2",
+            &display_name,
+            threshold,
+        );
+    }
+
+    if is_zst_magic(&head[..n]) {
+        let mut zst = ruzstd::StreamingDecoder::new(BufReader::new(f))
+            .map_err(|e| CoreError::Archive(format!("zst: {e}")))?;
+        let mut inner = [0u8; 512];
+        let m =
+            read_some(&mut zst, &mut inner).map_err(|e| CoreError::Archive(format!("zst: {e}")))?;
+        drop(zst);
+        let f2 = File::open(path)?;
+        let zst2 = ruzstd::StreamingDecoder::new(BufReader::new(f2))
+            .map_err(|e| CoreError::Archive(format!("zst: {e}")))?;
+        if is_tar_header(&inner[..m], path) {
+            return prepare_tar(zst2, "tar.zst", &display_name, threshold, decoders);
+        }
+        return prepare_single_compressed(zst2, "zst", &display_name, threshold);
     }
 
     if (n >= 4 && &head[..4] == b"PK\x03\x04") || (n >= 4 && &head[..4] == b"PK\x05\x06") {
@@ -692,6 +798,20 @@ pub fn prepare_path_with_options(
         return Ok(PreparedInput {
             display_name,
             container_kind: "evtx".to_owned(),
+            source,
+            members: Vec::new(),
+            member_byte_starts: Vec::new(),
+        });
+    }
+
+    if decoder::is_pcap_magic(&head[..n]) {
+        let mut sw = SpoolWriter::new(threshold);
+        let written = decoder::decode_pcap_reader(BufReader::new(f), &mut sw)?;
+        sw.ensure_trailing_newline(written)?;
+        let (source, _, _) = sw.finish()?;
+        return Ok(PreparedInput {
+            display_name,
+            container_kind: "pcap".to_owned(),
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
@@ -1081,31 +1201,68 @@ fn split_xml_events(text: &str) -> Option<Vec<u8>> {
     (count > 0).then(|| out.into_bytes())
 }
 
-fn prepare_single_gzip(
-    r: impl Read,
+fn copy_decompressed_member(
+    mut reader: impl Read,
+    kind: &str,
+    sw: &mut SpoolWriter,
+) -> Result<Option<u64>> {
+    let mut inner_head = [0u8; 8192];
+    let m = read_some(&mut reader, &mut inner_head)
+        .map_err(|e| CoreError::Archive(format!("{kind}: {e}")))?;
+    if m == 0 {
+        return Ok(Some(0));
+    }
+    if decoder::is_evtx_magic(&inner_head[..m]) {
+        let spool = spool_head_and_reader(&inner_head[..m], reader)?;
+        let f = File::open(spool.path())?;
+        let w = decoder::decode_evtx_reader(BufReader::new(f), &mut *sw)?;
+        sw.ensure_trailing_newline(w)?;
+        return Ok(Some(w));
+    }
+    if decoder::is_pcap_magic(&inner_head[..m]) {
+        let chained = Cursor::new(inner_head[..m].to_vec()).chain(reader);
+        let w = decoder::decode_pcap_reader(chained, &mut *sw)?;
+        sw.ensure_trailing_newline(w)?;
+        return Ok(Some(w));
+    }
+    let Some(norm) = detect_text_norm(&inner_head[..m]) else {
+        return Ok(None);
+    };
+    let written = stream_normalize_text(&inner_head[..m], reader, norm, sw)?;
+    sw.ensure_trailing_newline(written)?;
+    Ok(Some(written))
+}
+
+fn prepare_single_compressed(
+    mut reader: impl Read,
+    container_kind: &str,
     display_name: &str,
     threshold: usize,
 ) -> Result<PreparedInput> {
     let mut sw = SpoolWriter::new(threshold);
-    let mut gz = MultiGzDecoder::new(r);
     let mut head = [0u8; 8192];
-    let n = read_some(&mut gz, &mut head).map_err(|e| CoreError::Archive(format!("gzip: {e}")))?;
+    let n = read_some(&mut reader, &mut head)
+        .map_err(|e| CoreError::Archive(format!("{container_kind}: {e}")))?;
     if n > 0 {
         if decoder::is_evtx_magic(&head[..n]) {
-            let spool = spool_head_and_reader(&head[..n], gz)?;
+            let spool = spool_head_and_reader(&head[..n], reader)?;
             let f = File::open(spool.path())?;
             let w = decoder::decode_evtx_reader(BufReader::new(f), &mut sw)?;
             sw.ensure_trailing_newline(w)?;
+        } else if decoder::is_pcap_magic(&head[..n]) {
+            let chained = Cursor::new(head[..n].to_vec()).chain(reader);
+            let w = decoder::decode_pcap_reader(chained, &mut sw)?;
+            sw.ensure_trailing_newline(w)?;
         } else {
             let norm = detect_text_norm(&head[..n]).unwrap_or(TextNorm::None);
-            let w = stream_normalize_text(&head[..n], gz, norm, &mut sw)?;
+            let w = stream_normalize_text(&head[..n], reader, norm, &mut sw)?;
             sw.ensure_trailing_newline(w)?;
         }
     }
     let (source, _, _) = sw.finish()?;
     Ok(PreparedInput {
         display_name: display_name.to_owned(),
-        container_kind: "gzip".to_owned(),
+        container_kind: container_kind.to_owned(),
         source,
         members: Vec::new(),
         member_byte_starts: Vec::new(),
@@ -1729,5 +1886,91 @@ mod tests {
             tb.finish().unwrap();
         }
         assert!(prepare_path(&tgz_p).is_err());
+    }
+
+    #[test]
+    fn decompresses_xz_and_tar_xz_and_decodes_pcap_in_zip() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Plain .log.xz
+        let xz_p = dir.path().join("app.log.xz");
+        {
+            let mut input: &[u8] =
+                b"2026-12-08 10:00:00 INFO boot ok\n2026-12-08 10:00:01 ERROR boom\n";
+            let mut compressed = Vec::new();
+            lzma_rs::xz_compress(&mut input, &mut compressed).unwrap();
+            std::fs::write(&xz_p, &compressed).unwrap();
+        }
+        let prep_xz = prepare_path(&xz_p).unwrap();
+        assert_eq!(prep_xz.container_kind, "xz");
+
+        // 2. .tar.xz archive
+        let txz_p = dir.path().join("bundle.tar.xz");
+        {
+            let mut tar_bytes = Vec::new();
+            {
+                let mut tb = tar::Builder::new(&mut tar_bytes);
+                let data = b"2026-12-08 10:00:00 INFO tar xz ok\n";
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_cksum();
+                tb.append_data(&mut hdr, "logs/node.log", &data[..])
+                    .unwrap();
+                tb.finish().unwrap();
+            }
+            let mut compressed = Vec::new();
+            lzma_rs::xz_compress(&mut tar_bytes.as_slice(), &mut compressed).unwrap();
+            std::fs::write(&txz_p, &compressed).unwrap();
+        }
+        let prep_txz = prepare_path(&txz_p).unwrap();
+        assert_eq!(prep_txz.container_kind, "tar.xz");
+        assert_eq!(prep_txz.members.len(), 1);
+
+        // 3. .pcap inside .zip (should decode instead of failing "no text member")
+        let zip_pcap = dir.path().join("capture.zip");
+        {
+            let mut pcap = Vec::new();
+            pcap.extend_from_slice(&[
+                0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            ]);
+            // Minimal 14-byte Ethernet + 20-byte IPv4 + 8-byte UDP DNS packet
+            let pkt: [u8; 42] = [
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00, // eth
+                0x45, 0x00, 0x00, 0x1c, 0x00, 0x01, 0x00, 0x00, 64, 17, 0, 0, 10, 0, 0, 1, 8, 8, 8,
+                8, // ipv4 proto=17
+                0x30, 0x39, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00, // udp dst=53
+            ];
+            pcap.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+            pcap.extend_from_slice(&0u32.to_le_bytes());
+            pcap.extend_from_slice(&(pkt.len() as u32).to_le_bytes());
+            pcap.extend_from_slice(&(pkt.len() as u32).to_le_bytes());
+            pcap.extend_from_slice(&pkt);
+
+            let f = File::create(&zip_pcap).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file("CU-AMF.pcap", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(&pcap).unwrap();
+            z.finish().unwrap();
+        }
+        let prep_pcap_zip = prepare_path(&zip_pcap).unwrap();
+        assert_eq!(prep_pcap_zip.container_kind, "zip");
+        assert_eq!(prep_pcap_zip.members.len(), 1);
+    }
+
+    #[test]
+    fn has_bare_cr_does_not_panic_at_8192_boundary_and_fake_pcap_falls_back_to_text() {
+        let mut buf = vec![b'a'; 8192];
+        buf[8190] = b'\r';
+        buf[8191] = b'\n';
+        assert!(!has_bare_cr(&buf));
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_pcap = dir.path().join("fake.pcap");
+        std::fs::write(&fake_pcap, b"<!DOCTYPE html><html>404</html>\n").unwrap();
+        let prep = prepare_path(&fake_pcap).unwrap();
+        assert_eq!(prep.container_kind, "file");
     }
 }
