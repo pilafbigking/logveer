@@ -319,6 +319,50 @@ const SYNONYMS: &[(&[&str], &[&str])] = &[
             "bus",
         ],
     ),
+    (
+        &[
+            "掉网",
+            "驻网",
+            "信号",
+            "通话",
+            "基带",
+            "切换",
+            "4g",
+            "5g",
+            "lte",
+            "nr",
+            "volte",
+            "vowifi",
+            "ims",
+            "modem",
+            "baseband",
+            "handover",
+            "radio",
+            "sim",
+            "圏外",
+        ],
+        &[
+            "rrc",
+            "rlf",
+            "nas",
+            "5gmm",
+            "emm",
+            "ims",
+            "sip",
+            "volte",
+            "handover",
+            "out_of_service",
+            "rsrp",
+            "prach",
+            "amf",
+            "smf",
+            "upf",
+            "pdu",
+            "ril",
+            "modem",
+            "reject",
+        ],
+    ),
 ];
 
 fn is_cjk(c: char) -> bool {
@@ -618,12 +662,14 @@ pub fn score_item_hint(
     if !terms.is_empty() {
         let pat_lower = pattern.to_ascii_lowercase();
         let mut extra_lower = String::new();
-        if let Some(&e) = sample_entries.first() {
+        for (idx, &e) in sample_entries.iter().take(3).enumerate() {
             if let Some(m) = bad.entry_modules.get(e) {
                 extra_lower.push_str(&m.to_ascii_lowercase());
                 extra_lower.push(' ');
             }
-            if let Ok(txt) = indexer::read_entry_text(bad, e) {
+            if idx == 0
+                && let Ok(txt) = indexer::read_entry_text(bad, e)
+            {
                 extra_lower.push_str(&txt.to_ascii_lowercase());
             }
         }
@@ -631,7 +677,7 @@ pub fn score_item_hint(
         let mut matched = 0usize;
         for t in &terms.direct_ascii {
             if pat_lower.contains(t) || extra_lower.contains(t) {
-                kw_bonus = (kw_bonus + 0.35).min(1.0);
+                kw_bonus = (kw_bonus + 0.55).min(1.4);
                 if matched < 3 {
                     reasons.push(t.clone());
                     matched += 1;
@@ -640,7 +686,7 @@ pub fn score_item_hint(
         }
         for t in &terms.direct_cjk {
             if pattern.contains(t) || extra_lower.contains(t) {
-                kw_bonus = (kw_bonus + 0.35).min(1.0);
+                kw_bonus = (kw_bonus + 0.55).min(1.4);
                 if matched < 3 {
                     reasons.push(t.clone());
                     matched += 1;
@@ -649,7 +695,7 @@ pub fn score_item_hint(
         }
         for &t in &terms.synonym_terms {
             if pat_lower.contains(t) || extra_lower.contains(t) {
-                kw_bonus = (kw_bonus + 0.22).min(1.0);
+                kw_bonus = (kw_bonus + 0.28).min(1.4);
                 if matched < 3 && !reasons.iter().any(|r| r == t) {
                     reasons.push(t.to_owned());
                     matched += 1;
@@ -658,7 +704,7 @@ pub fn score_item_hint(
         }
     }
 
-    let kw_mul = (1.0 + kw_bonus).min(2.0);
+    let kw_mul = (1.0 + kw_bonus).min(2.4);
     (time_mul * kw_mul, reasons)
 }
 

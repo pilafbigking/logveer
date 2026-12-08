@@ -389,10 +389,36 @@ impl PreparedBatch {
             }
         }
         let has_http_method = raw.iter().any(|t| is_http_method(t));
+        // Detect contiguous hex byte-dump runs (>= 4 two-hex-digit tokens with >= 1 digit)
+        // so pure-letter hex bytes like `cf`, `ad`, `fe`, `be` don't split PDU dumps.
+        let mut hex_mask = [false; MAX_TOKENS];
+        {
+            let mut i = 0;
+            while i < raw.len() {
+                if is_hex_byte_tok(raw[i]) {
+                    let start = i;
+                    let mut has_digit = false;
+                    while i < raw.len() && is_hex_byte_tok(raw[i]) {
+                        has_digit |= raw[i].bytes().any(|c| c.is_ascii_digit());
+                        i += 1;
+                    }
+                    if i - start >= 4 && has_digit {
+                        for m in &mut hex_mask[start..i] {
+                            *m = true;
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
         let mut next = shaped.iter().peekable();
         let mut toks: Vec<MTok<'_>> = recycle(std::mem::take(&mut self.tok_buf));
         toks.extend(raw.iter().enumerate().map(|(i, t)| {
-            if let Some((_, o)) = next.next_if(|(j, _)| *j == i) {
+            if hex_mask[i] {
+                let _ = next.next_if(|(j, _)| *j == i);
+                MTok::Wild
+            } else if let Some((_, o)) = next.next_if(|(j, _)| *j == i) {
                 mask(o)
             } else if i > 0
                 && (is_http_protocol(raw[i - 1]) || is_haproxy_timers(raw[i - 1]))
@@ -890,6 +916,15 @@ fn is_short_code_value(v: &str) -> bool {
 fn is_http_protocol(tok: &str) -> bool {
     let t = tok.trim_matches(|c: char| "\"',;()[]".contains(c));
     t.starts_with("HTTP/")
+}
+
+fn is_hex_byte_tok(tok: &str) -> bool {
+    let t = tok.trim_matches(|c: char| ",;:()[]".contains(c));
+    let hex = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    hex.len() == 2 && hex.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 fn is_http_method(tok: &str) -> bool {

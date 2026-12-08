@@ -1215,6 +1215,87 @@ fn prepare_directory(
     })
 }
 
+fn is_android_bugreport_main_txt(rel: &str) -> bool {
+    let base = rel.rsplit(['/', '\\']).next().unwrap_or(rel).to_ascii_lowercase();
+    base.ends_with(".txt") && base.starts_with("bugreport")
+}
+
+/// Stream-scan an Android `bugreport-*.txt` inside a zip archive and keep only
+/// the live runtime log sections (`SYSTEM LOG`, `RADIO LOG`, `EVENTS LOG`,
+/// `KERNEL LOG`) as separate virtual members, skipping giant static DUMPSYS dumps.
+#[allow(clippy::type_complexity)]
+fn try_split_android_bugreport<R: Read>(
+    reader: R,
+    sw: &mut SpoolWriter,
+) -> Result<Option<Vec<(String, u64, usize, u64, usize)>>> {
+    use std::io::BufRead;
+    let mut br = BufReader::with_capacity(256 << 10, reader);
+    let mut sections: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut cur_idx: Option<usize> = None;
+    let mut line: Vec<u8> = Vec::with_capacity(512);
+    let mut saw_bugreport_header = false;
+    const MAX_SECTION_BYTES: usize = 24 << 20;
+
+    loop {
+        line.clear();
+        let n = br.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim_ascii_end();
+        if trimmed.starts_with(b"------ ") && trimmed.ends_with(b" ------") {
+            saw_bugreport_header = true;
+            let name = if trimmed.starts_with(b"------ SYSTEM LOG") {
+                Some("bugreport/system_log.log")
+            } else if trimmed.starts_with(b"------ RADIO LOG") {
+                Some("bugreport/radio_log.log")
+            } else if trimmed.starts_with(b"------ EVENTS LOG") {
+                Some("bugreport/events_log.log")
+            } else if trimmed.starts_with(b"------ KERNEL LOG") {
+                Some("bugreport/kernel_log.log")
+            } else {
+                None
+            };
+            if let Some(sec_name) = name {
+                if let Some(pos) = sections.iter().position(|(s, _)| s == sec_name) {
+                    cur_idx = Some(pos);
+                } else {
+                    sections.push((sec_name.to_owned(), Vec::new()));
+                    cur_idx = Some(sections.len() - 1);
+                }
+            } else {
+                cur_idx = None;
+            }
+            continue;
+        }
+        if let Some(ci) = cur_idx {
+            let buf = &mut sections[ci].1;
+            if buf.len() + line.len() <= MAX_SECTION_BYTES {
+                buf.extend_from_slice(&line);
+            }
+        }
+    }
+
+    if !saw_bugreport_header || sections.iter().all(|(_, b)| b.is_empty()) {
+        return Ok(None);
+    }
+
+    let mut out = Vec::new();
+    for (sec_rel, data) in sections {
+        if data.is_empty() {
+            continue;
+        }
+        let start_byte = sw.total_bytes;
+        let start_line = sw.total_lines + 1;
+        sw.write_bytes(&data)?;
+        sw.ensure_trailing_newline(data.len() as u64)?;
+        let written = sw.total_bytes - start_byte;
+        let line_count = sw.total_lines + 1 - start_line;
+        out.push((sec_rel, start_byte, start_line, written, line_count));
+    }
+    Ok(Some(out))
+}
+
 fn prepare_zip<R: Read + Seek>(
     r: R,
     display_name: &str,
@@ -1248,6 +1329,52 @@ fn prepare_zip<R: Read + Seek>(
             break;
         }
         let m = zip.by_index(idx).map_err(arch_err)?;
+        // Android bugreport-*.zip: split the huge main `bugreport-*.txt` into focused
+        // log sections (SYSTEM / RADIO / EVENTS / KERNEL) so giant DUMPSYS dumps don't
+        // drown out real runtime logs and cross-device bugreports pair cleanly.
+        if is_android_bugreport_main_txt(&rel)
+            && m.size() > 256_000
+            && m.size() <= 200_000_000
+        {
+            if let Some(secs) = try_split_android_bugreport(m, &mut sw)? {
+                for (sec_rel, start_byte, start_line, written, line_count) in secs {
+                    if !members.is_empty() && written > 0 {
+                        member_byte_starts.push(start_byte);
+                    }
+                    members.push(BundleMember {
+                        normalized_name: normalize_member_name(&sec_rel),
+                        rel_path: sec_rel,
+                        start_line,
+                        line_count,
+                        size_bytes: written,
+                    });
+                }
+                continue;
+            }
+            // Fallback: re-open the member if it didn't look like a sectioned bugreport.
+            let m2 = zip.by_index(idx).map_err(arch_err)?;
+            let start_byte = sw.total_bytes;
+            let start_line = sw.total_lines + 1;
+            let Some(written) = copy_member_stream(m2, &rel, decoders, &mut sw)? else {
+                continue;
+            };
+            let line_count = if written == 0 {
+                0
+            } else {
+                sw.total_lines + 1 - start_line
+            };
+            if !members.is_empty() && written > 0 {
+                member_byte_starts.push(start_byte);
+            }
+            members.push(BundleMember {
+                normalized_name: normalize_member_name(&rel),
+                rel_path: rel,
+                start_line,
+                line_count,
+                size_bytes: written,
+            });
+            continue;
+        }
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
         let Some(written) = copy_member_stream(m, &rel, decoders, &mut sw)? else {
