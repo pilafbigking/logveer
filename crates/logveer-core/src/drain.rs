@@ -420,14 +420,12 @@ impl PreparedBatch {
                 MTok::Wild
             } else if let Some((_, o)) = next.next_if(|(j, _)| *j == i) {
                 mask(o)
-            } else if i > 0
+            } else if (i > 0
                 && (is_http_protocol(raw[i - 1]) || is_haproxy_timers(raw[i - 1]))
-                && is_http_status_lit(t)
-            {
-                MTok::Lit(t)
-            } else if has_http_method
-                && is_common_http_status(t)
-                && !label_before(&raw, i).is_some_and(is_counter_label)
+                && is_http_status_lit(t))
+                || (has_http_method
+                    && is_common_http_status(t)
+                    && !label_before(&raw, i).is_some_and(is_counter_label))
             {
                 MTok::Lit(t)
             } else {

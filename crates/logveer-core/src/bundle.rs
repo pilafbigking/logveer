@@ -730,7 +730,8 @@ pub fn prepare_path_with_options(
     }
 
     if looks_like_structured_doc(&head[..n])
-        && f.metadata().is_ok_and(|m| m.len() <= MAX_STRUCTURED_DOC_BYTES)
+        && f.metadata()
+            .is_ok_and(|m| m.len() <= MAX_STRUCTURED_DOC_BYTES)
     {
         f.seek(SeekFrom::Start(0))?;
         let mut full = Vec::new();
@@ -831,7 +832,7 @@ fn split_dm_log_packets(text: &str) -> Option<Vec<u8>> {
         (!v.is_empty()).then_some(v)
     }
 
-    fn pdml_msg_name<'a>(block: &'a str) -> Option<&'a str> {
+    fn pdml_msg_name(block: &str) -> Option<&str> {
         for marker in [
             "showname=\"c1: ",
             "showname=\"NAS EPS Mobility Management Message Type: ",
@@ -840,9 +841,7 @@ fn split_dm_log_packets(text: &str) -> Option<Vec<u8>> {
         ] {
             if let Some(i) = block.find(marker) {
                 let rest = &block[i + marker.len()..];
-                let end = rest
-                    .find(|c: char| matches!(c, '(' | '"' | '<'))
-                    .unwrap_or(rest.len());
+                let end = rest.find(['(', '"', '<']).unwrap_or(rest.len());
                 let name = rest[..end].trim();
                 if !name.is_empty() {
                     return Some(name);
@@ -1216,7 +1215,11 @@ fn prepare_directory(
 }
 
 fn is_android_bugreport_main_txt(rel: &str) -> bool {
-    let base = rel.rsplit(['/', '\\']).next().unwrap_or(rel).to_ascii_lowercase();
+    let base = rel
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(rel)
+        .to_ascii_lowercase();
     base.ends_with(".txt") && base.starts_with("bugreport")
 }
 
@@ -1332,10 +1335,7 @@ fn prepare_zip<R: Read + Seek>(
         // Android bugreport-*.zip: split the huge main `bugreport-*.txt` into focused
         // log sections (SYSTEM / RADIO / EVENTS / KERNEL) so giant DUMPSYS dumps don't
         // drown out real runtime logs and cross-device bugreports pair cleanly.
-        if is_android_bugreport_main_txt(&rel)
-            && m.size() > 256_000
-            && m.size() <= 200_000_000
-        {
+        if is_android_bugreport_main_txt(&rel) && m.size() > 256_000 && m.size() <= 200_000_000 {
             if let Some(secs) = try_split_android_bugreport(m, &mut sw)? {
                 for (sec_rel, start_byte, start_line, written, line_count) in secs {
                     if !members.is_empty() && written > 0 {

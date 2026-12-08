@@ -797,7 +797,11 @@ fn index_3gpp_canonical(
             continue;
         };
         kept += 1;
-        let first = t.split('\n').next().unwrap_or("").trim_start_matches('\u{feff}');
+        let first = t
+            .split('\n')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('\u{feff}');
         let p = timestamp::parse_line_prefix(first);
         if let Some(ts) = p.ts_ms {
             let mut secs = ts.div_euclid(1000);

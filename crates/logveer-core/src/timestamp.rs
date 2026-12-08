@@ -1243,7 +1243,7 @@ fn parse_xml_event_prefix(line: &str) -> Option<ParsedPrefix> {
         {
             let inner = &rest[1..];
             if let Some(end) = inner.find(q as char) {
-                ts_ms = parse_iso(inner[..end].as_bytes(), 0).map(|(ms, _)| ms);
+                ts_ms = parse_iso(&inner.as_bytes()[..end], 0).map(|(ms, _)| ms);
             }
         }
     }
@@ -1461,12 +1461,14 @@ mod tests {
         assert_eq!(pau.message_start, 0);
 
         // 5. MongoDB 4.4+ JSON {"$date": ...}
-        let mg = r#"{"t":{"$date":"2021-03-22T21:21:20.349+00:00"},"s":"I","c":"STORAGE","msg":"ok"}"#;
+        let mg =
+            r#"{"t":{"$date":"2021-03-22T21:21:20.349+00:00"},"s":"I","c":"STORAGE","msg":"ok"}"#;
         let pmg = parse_line_prefix(mg);
         assert_eq!(pmg.ts_ms, Some(ms(2021, 3, 22, 21, 21, 20, 349)));
 
         // 6. Zookeeper / Log4j `- LEVEL [module] - msg`
-        let zk = "2015-07-29 17:41:41,536 - INFO  [main:QuorumPeerConfig@101] - Reading configuration";
+        let zk =
+            "2015-07-29 17:41:41,536 - INFO  [main:QuorumPeerConfig@101] - Reading configuration";
         let pzk = parse_line_prefix(zk);
         assert_eq!(pzk.ts_ms, Some(ms(2015, 7, 29, 17, 41, 41, 536)));
         assert_eq!(pzk.module.as_deref(), Some("main:QuorumPeerConfig@101"));
