@@ -127,14 +127,18 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
         .iter()
         .take(top)
         .map(|t| {
-            json!({
+            let mut v = json!({
                 "from": sc.s(&truncate(&t.from_pattern)),
                 "to": sc.s(&truncate(&t.to_pattern)),
                 "good_ms": t.good_delta_ms,
                 "bad_ms": t.bad_delta_ms,
                 "ratio": (t.ratio * 10.0).round() / 10.0,
                 "bad_lines": [bad.entry_raw_line_no[t.bad_entry_pair.0], bad.entry_raw_line_no[t.bad_entry_pair.1]],
-            })
+            });
+            if let Some(m) = &t.member {
+                v["member"] = json!(sc.s(m));
+            }
+            v
         })
         .collect();
     let order: Vec<Value> = s

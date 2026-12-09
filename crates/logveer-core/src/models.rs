@@ -342,6 +342,8 @@ pub struct TimingAnomaly {
     pub ratio: f32,
     pub good_entry_pair: (usize, usize),
     pub bad_entry_pair: (usize, usize),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

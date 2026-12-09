@@ -259,9 +259,12 @@ impl Analysis {
                 canon_stats.push(stat);
                 canon_files.push(f);
             }
-            if canon_stats.iter().all(|s| s.kept_entries == 0) {
-                // No 3GPP signaling found in any file: fall back to raw clustering
-                // so `--profile 3gpp` never returns a silent blank diff.
+            let bad_non_empty = fulls.last().is_some_and(|f| !f.entry_offsets.is_empty());
+            if canon_stats.iter().all(|s| s.kept_entries == 0)
+                || (bad_non_empty && canon_stats.last().is_some_and(|s| s.kept_entries == 0))
+            {
+                // No 3GPP signaling found in any file (or bad file produced 0 events):
+                // fall back to raw clustering so `--profile 3gpp` never returns a silent blank diff.
                 for (i, full) in fulls.into_iter().enumerate() {
                     let o = IndexOptions {
                         progress: None,
@@ -734,7 +737,11 @@ fn index_filtered(
     drain: &mut Drain,
 ) -> Result<(IndexedLogFile, FilterStat)> {
     let n = full.entry_offsets.len();
-    let texts = indexer::read_entry_texts(&full, 0, n)?;
+    let texts = if n == 0 {
+        Vec::new()
+    } else {
+        indexer::read_entry_texts(&full, 0, n)?
+    };
 
     let mut pids: Vec<u32> = filter.pids.clone();
     if !filter.apps.is_empty() {
@@ -804,7 +811,11 @@ fn re_index_raw_entries(
     drain: &mut Drain,
 ) -> Result<IndexedLogFile> {
     let n = full.entry_offsets.len();
-    let texts = indexer::read_entry_texts(full, 0, n)?;
+    let texts = if n == 0 {
+        Vec::new()
+    } else {
+        indexer::read_entry_texts(full, 0, n)?
+    };
     let mut bytes = Vec::new();
     let mut line_map = Vec::new();
     for (i, t) in texts.iter().enumerate() {
@@ -822,6 +833,53 @@ fn re_index_raw_entries(
     Ok(f)
 }
 
+/// Retain high-severity raw failure lines (crashes, unreachable, backtraces, general errors)
+/// when `--profile 3gpp` is active so non-standard srsRAN/ORAN/VoLTE failures are never dropped.
+fn looks_like_3gpp_raw_error(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with(';') {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let is_bt_frame = low.starts_with("#0 0x") || low.starts_with("#1 0x");
+    if trimmed.starts_with('#') && !is_bt_frame {
+        return false;
+    }
+    if low.contains("cell scheduler metrics")
+        || low.contains("total_dl_brate")
+        || low.contains("nof_prbs=")
+        || low.contains("slot print_timing:")
+    {
+        return false;
+    }
+    const ERR_MARKERS: &[&str] = &[
+        "error",
+        "fail",
+        "fatal",
+        "panic",
+        "crash",
+        "abort",
+        "assert",
+        "segfault",
+        "segmentation fault",
+        "sigsegv",
+        "sigabrt",
+        "unreachable",
+        "timeout",
+        "timed out",
+        "refused",
+        "rejected",
+        "denied",
+        "exception",
+        "oom",
+        "out of memory",
+        "backtrace",
+        "traceback",
+        "#0 0x",
+    ];
+    ERR_MARKERS.iter().any(|w| low.contains(w))
+}
+
 /// Normalize each entry through [`crate::modem::canonicalize_3gpp_entry`] so
 /// Qualcomm, MediaTek, and Apple modem logs align on standard 3GPP signaling
 /// while preserving original 1-based line numbers and timestamps.
@@ -831,20 +889,29 @@ fn index_3gpp_canonical(
     drain: &mut Drain,
 ) -> Result<(IndexedLogFile, FilterStat)> {
     let n = full.entry_offsets.len();
-    let texts = indexer::read_entry_texts(full, 0, n)?;
+    let texts = if n == 0 {
+        Vec::new()
+    } else {
+        indexer::read_entry_texts(full, 0, n)?
+    };
     let mut bytes = Vec::new();
     let mut line_map = Vec::new();
     let mut kept = 0usize;
     for (i, t) in texts.iter().enumerate() {
-        let Some(canon) = crate::modem::canonicalize_3gpp_entry(t) else {
-            continue;
-        };
-        kept += 1;
         let first = t
             .split('\n')
             .next()
             .unwrap_or("")
             .trim_start_matches('\u{feff}');
+        let (tag, body): (&str, std::borrow::Cow<'_, str>) =
+            if let Some(canon) = crate::modem::canonicalize_3gpp_entry(t) {
+                ("[3GPP] ", std::borrow::Cow::Owned(canon))
+            } else if looks_like_3gpp_raw_error(first) {
+                ("[RAW_ERR] ", std::borrow::Cow::Borrowed(first.trim()))
+            } else {
+                continue;
+            };
+        kept += 1;
         let p = timestamp::parse_line_prefix(first);
         if let Some(ts) = p.ts_ms {
             let mut secs = ts.div_euclid(1000);
@@ -852,12 +919,12 @@ fn index_3gpp_canonical(
             if secs < 1_000_000_000 {
                 secs += 1_000_000_000;
             }
-            let ts_str = format!("{secs}.{ms:03} [3GPP] ");
+            let ts_str = format!("{secs}.{ms:03} {tag}");
             bytes.extend_from_slice(ts_str.as_bytes());
         } else {
-            bytes.extend_from_slice(b"[3GPP] ");
+            bytes.extend_from_slice(tag.as_bytes());
         }
-        bytes.extend_from_slice(canon.as_bytes());
+        bytes.extend_from_slice(body.as_bytes());
         bytes.push(b'\n');
         line_map.push(full.entry_raw_line_no[i]);
     }
@@ -977,6 +1044,81 @@ mod tests {
         .unwrap();
         assert!(
             !b.diff(&crate::diff_engine::DiffConfig::default())
+                .items
+                .is_empty()
+        );
+
+        // 3. Preserves raw RAN/ORAN errors alongside [3GPP] events and keeps 0-FP on self-diff.
+        let ran_g = b"2026-01-01 10:00:00.000 RRCConnectionSetupComplete\n";
+        let ran_b = b"2026-01-01 10:00:00.000 RRCConnectionSetupComplete\n\
+                      2026-01-01 10:00:01.000 SCTP connect to near-RT RIC failed: Network is unreachable\n\
+                      2026-01-01 10:00:02.000 eNB crash for VoLTE call E-RAB ID 13\n\
+                      2026-01-01 10:00:03.000 #0 0x00007f8a1234 in srsenb::mac::step()\n";
+        let ran = Analysis::open(
+            vec![Input::Bytes {
+                name: "ran_g.log".into(),
+                bytes: ran_g.to_vec(),
+            }],
+            Input::Bytes {
+                name: "ran_b.log".into(),
+                bytes: ran_b.to_vec(),
+            },
+            &opts,
+        )
+        .unwrap();
+        let diff = ran.diff(&crate::diff_engine::DiffConfig::default());
+        assert!(
+            diff.items
+                .iter()
+                .any(|it| it.template.pattern.contains("NGAP:SCTP_FAILURE")),
+            "expected canonical NGAP:SCTP_FAILURE in 3gpp diff: {:?}",
+            diff.items
+        );
+        assert!(
+            diff.items
+                .iter()
+                .any(|it| it.template.pattern.contains("eNB crash")),
+            "expected raw eNB crash error in 3gpp diff: {:?}",
+            diff.items
+        );
+        assert!(
+            diff.items
+                .iter()
+                .any(|it| it.template.pattern.contains("srsenb::mac::step")),
+            "expected C++ backtrace frame in 3gpp diff: {:?}",
+            diff.items
+        );
+        let self_diff = Analysis::open(
+            vec![Input::Bytes {
+                name: "ran_b.log".into(),
+                bytes: ran_b.to_vec(),
+            }],
+            Input::Bytes {
+                name: "ran_b2.log".into(),
+                bytes: ran_b.to_vec(),
+            },
+            &opts,
+        )
+        .unwrap()
+        .diff(&crate::diff_engine::DiffConfig::default());
+        assert!(self_diff.items.is_empty());
+
+        // 4. Empty good baseline (single_hint mode) + 3GPP bad file must not fail with entry range 0..0.
+        let empty_good = Analysis::open(
+            vec![Input::Bytes {
+                name: "empty.log".into(),
+                bytes: Vec::new(),
+            }],
+            Input::Bytes {
+                name: "bad.log".into(),
+                bytes: ran_b.to_vec(),
+            },
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            !empty_good
+                .diff(&crate::diff_engine::DiffConfig::default())
                 .items
                 .is_empty()
         );

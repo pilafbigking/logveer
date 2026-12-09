@@ -367,9 +367,10 @@ fn analyze(
             && let Some(c) = bad_tc
         {
             first_div = Some(first_div.map_or(c.first, |d: usize| d.min(c.first)));
-            if looks_like_error(&pattern)
-                || looks_like_code_crash(&pattern)
-                || !looks_like_env_or_banner_noise(&pattern)
+            if !looks_like_comment_or_config(&pattern)
+                && (looks_like_error(&pattern)
+                    || looks_like_code_crash(&pattern)
+                    || !looks_like_env_or_banner_noise(&pattern))
             {
                 first_div_meaningful =
                     Some(first_div_meaningful.map_or(c.first, |d: usize| d.min(c.first)));
@@ -467,8 +468,9 @@ fn analyze(
         .into_iter()
         .map(|p| {
             let mut s = p.base;
-            let is_err = looks_like_error(&p.template.pattern);
-            let is_crash = looks_like_code_crash(&p.template.pattern);
+            let is_comment_cfg = looks_like_comment_or_config(&p.template.pattern);
+            let is_err = !is_comment_cfg && looks_like_error(&p.template.pattern);
+            let is_crash = !is_comment_cfg && looks_like_code_crash(&p.template.pattern);
             if is_err {
                 s *= 1.5;
             }
@@ -479,7 +481,9 @@ fn analyze(
                     s *= 1.3;
                 }
             }
-            if !is_err
+            if is_comment_cfg {
+                s *= 0.35;
+            } else if !is_err
                 && !is_crash
                 && matches!(
                     p.category,
@@ -521,7 +525,7 @@ fn analyze(
             .then(a.template.template_id.cmp(&b.template.template_id))
     });
 
-    let mut timing = timing_anomalies(&goods, &bad, drain, cfg, &muted);
+    let mut timing = timing_anomalies(&goods, &bad, bad_file, drain, cfg, &muted);
     let mut order = order_anomalies(&goods, &bad, drain, &muted);
     if let Some(target) = hint_target_ms {
         let win = active_hint
@@ -677,6 +681,7 @@ fn numeric_drifts(
 fn timing_anomalies(
     goods: &[Side],
     bad: &Side,
+    bad_file: &IndexedLogFile,
     drain: &Drain,
     cfg: &DiffConfig,
     muted: &BTreeSet<u32>,
@@ -718,6 +723,11 @@ fn timing_anomalies(
         } else {
             continue;
         };
+        let member = bad_file
+            .meta
+            .member_for_line(bad_file.line_no(b.max_pair.1))
+            .map(|(m, _)| m.normalized_name.clone())
+            .or_else(|| bad_file.entry_modules.get(b.max_pair.1).map(str::to_owned));
         out.push(TimingAnomaly {
             from_template_id: from,
             to_template_id: to,
@@ -728,6 +738,7 @@ fn timing_anomalies(
             ratio: (bd as f64 / (gd as f64).max(1.0)) as f32,
             good_entry_pair: g.max_pair,
             bad_entry_pair: b.max_pair,
+            member,
         });
     }
     out.sort_by(|a, b| {
@@ -891,6 +902,37 @@ fn looks_like_code_crash(pattern: &str) -> bool {
     CRASH_WORDS.iter().any(|w| p.contains(w))
 }
 
+fn looks_like_comment_or_config(pattern: &str) -> bool {
+    let trimmed = pattern.trim_start();
+    if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with(';') {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("<regex>:") {
+        return true;
+    }
+    // Shell prompt lines like `phone@phone:~ $ sudo mmcli -m 0`
+    if let Some(idx) = trimmed.find(" $ ") {
+        let prefix = &trimmed[..idx];
+        if prefix.contains('@') || prefix.contains(':') || prefix.contains('~') {
+            return true;
+        }
+    }
+    // Pure env/version assignment lines like `VERSION=<*>` or `KEY=<*>`
+    if let Some((lhs, rhs)) = trimmed.split_once('=')
+        && !lhs.is_empty()
+        && !lhs.contains(' ')
+        && lhs
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !rhs.trim().contains(' ')
+    {
+        return true;
+    }
+    // Inline YAML/config comment (including multi-line merged config blocks): `key: val # explanation`
+    trimmed.contains(": ") && trimmed.contains(" # ")
+}
+
 fn looks_like_env_or_banner_noise(pattern: &str) -> bool {
     const NOISE_MARKERS: &[&str] = &[
         "compile-time info",
@@ -923,6 +965,12 @@ fn looks_like_env_or_banner_noise(pattern: &str) -> bool {
         "total_dl_brate",
         "nof_prbs=",
         "cell scheduler",
+        "slot print_timing:",
+        "prompt processing,",
+        "eval time =",
+        "ru_ofh:",
+        "cell_metrics",
+        "<regex>:",
     ];
     let trimmed = pattern.trim_start();
     if trimmed.starts_with("# ") || trimmed.starts_with("$ ") {
@@ -1605,6 +1653,49 @@ mod tests {
         assert!(
             s.items[0].template.pattern.contains("SIGABRT"),
             "expected SIGABRT #1, got {:?}",
+            s.items[0].template.pattern
+        );
+    }
+
+    #[test]
+    fn comment_config_and_periodic_timing_rank_below_real_errors() {
+        let mut d = Drain::new(DrainConfig::default());
+        let g_rows: Vec<(Option<i64>, Option<String>, String)> = vec![
+            (Some(0), None, "service initialized ok".into()),
+            (Some(1), None, "serving requests".into()),
+        ];
+        let b_rows: Vec<(Option<i64>, Option<String>, String)> = vec![
+            (
+                Some(0),
+                None,
+                "# (supported: EIA0 (rejected by most UEs), EIA1 (default))".into(),
+            ),
+            (
+                Some(1),
+                None,
+                "I slot print_timing: id 1 | task 2 | prompt processing, n_tokens = 100".into(),
+            ),
+            (Some(2), None, "phone@phone:~ $ sudo mmcli -m 0".into()),
+            (Some(3), None, "VERSION=1.2.3".into()),
+            (
+                Some(4),
+                None,
+                "ru_ofh: ru_bandwidth_MHz: 100 # RU instantaneous bandwidth".into(),
+            ),
+            (Some(5), None, "service initialized ok".into()),
+            (
+                Some(6),
+                None,
+                "ERROR connection refused to upstream db".into(),
+            ),
+        ];
+        let gf = file(&mut d, 0, &g_rows);
+        let bf = file(&mut d, 1, &b_rows);
+        let s = diff(&[gf], &bf, &d, &DiffConfig::default());
+        assert_eq!(s.first_divergence_bad_entry, Some(6));
+        assert!(
+            s.items[0].template.pattern.contains("connection refused"),
+            "expected real error #1, got {:?}",
             s.items[0].template.pattern
         );
     }

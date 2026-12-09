@@ -31,3 +31,18 @@ ruzstd = "0.7"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.zip]
+opt-level = 2
+
+[profile.dev.package.lzma-rs]
+opt-level = 2
+
+[profile.dev.package.bzip2-rs]
+opt-level = 2
+
+[profile.dev.package.ruzstd]
+opt-level = 2
