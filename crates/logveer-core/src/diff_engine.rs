@@ -29,8 +29,10 @@
 //! by mean and by worst case. Transitions absent from the baselines are left
 //! to the template categories.
 
+use crate::domain::Domain;
 use crate::drain::{Drain, SlotStats};
 use crate::hint::{self, ProblemHint};
+use crate::indexer;
 use crate::models::{
     DiffCategory, DiffSummary, EntryRange, IndexedLogFile, LocalDiffResult, LogTemplate,
     NumericDrift, OrderAnomaly, TemplateDiffItem, TimingAnomaly,
@@ -55,6 +57,8 @@ pub struct DiffConfig {
     pub muted_templates: Vec<u32>,
     /// Optional user problem description and approximate time.
     pub hint: Option<ProblemHint>,
+    /// Field the logs come from; re-weights the ranking only.
+    pub domain: Domain,
 }
 
 impl Default for DiffConfig {
@@ -67,6 +71,7 @@ impl Default for DiffConfig {
             timing_min_delta_ms: 50,
             muted_templates: Vec::new(),
             hint: None,
+            domain: Domain::General,
         }
     }
 }
@@ -496,6 +501,7 @@ fn analyze(
             if let (Some(d), Some(f)) = (first_divergence, p.template.first_bad_entry) {
                 s *= 1.0 + 1.0 / (1.0 + f.abs_diff(d) as f32 / 50.0);
             }
+            s *= cfg.domain.weight(&p.template.pattern);
             let hint_reasons = if let (Some(h), Some(terms)) = (active_hint, hint_terms.as_ref()) {
                 let (mul, reasons) = hint::score_item_hint(
                     h,
@@ -519,11 +525,28 @@ fn analyze(
             }
         })
         .collect();
-    items.sort_by(|a, b| {
+    let by_score = |a: &TemplateDiffItem, b: &TemplateDiffItem| {
         b.severity_score
             .total_cmp(&a.severity_score)
             .then(a.template.template_id.cmp(&b.template.template_id))
-    });
+    };
+    items.sort_by(by_score);
+    // Second pass over the leading candidates only (it reads raw entry text):
+    // weight by the record's own log level and demote content-free lines
+    // (separators, bare section headers). Tuned on hand-labelled large logs.
+    for it in items.iter_mut().take(LEVEL_PASS_ITEMS) {
+        let mut f = 1.0;
+        if let Some(e) = it.template.first_bad_entry
+            && let Ok(txt) = indexer::read_entry_text(bad_file, e)
+        {
+            f *= level_weight(record_level(txt.lines().next().unwrap_or("")));
+        }
+        if looks_content_free(&it.template.pattern) {
+            f *= 0.4;
+        }
+        it.severity_score *= f;
+    }
+    items.sort_by(by_score);
 
     let mut timing = timing_anomalies(&goods, &bad, bad_file, drain, cfg, &muted);
     let mut order = order_anomalies(&goods, &bad, drain, &muted);
@@ -815,6 +838,115 @@ fn order_anomalies(
     out
 }
 
+/// How many top-ranked items get the level / content-free second pass.
+const LEVEL_PASS_ITEMS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordLevel {
+    Fatal,
+    Error,
+    Warn,
+    Low,
+}
+
+/// Log level written in the first ~120 bytes of a record's first line
+/// (logcat `E/`, ` E `, `[ERR]`, `ERROR`, `level=...` style), if any.
+fn record_level(line: &str) -> Option<RecordLevel> {
+    let mut end = line.len().min(120);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &line[..end];
+    let b = head.as_bytes();
+    let is_open = |i: usize| i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'[' | b'|' | b'(' | b'=');
+    let is_close =
+        |j: usize| j == b.len() || matches!(b[j], b' ' | b'\t' | b']' | b'|' | b')' | b':' | b'/');
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() && is_open(i) {
+            let mut j = i;
+            while j < b.len() && b[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            let word = &head[i..j];
+            let prev = if i == 0 { 0 } else { b[i - 1] };
+            let next = b.get(j).copied().unwrap_or(0);
+            // Single letters only where logcat / bracketed formats put them:
+            // `E/Tag`, `[E]`, or after the numeric pid/tid columns.
+            let single_ok = word.len() == 1
+                && (next == b'/'
+                    || (prev == b'[' && next == b']')
+                    || (prev == b' ' && {
+                        let before = head[..i].trim_end();
+                        let tok = before.rsplit(' ').next().unwrap_or("");
+                        !tok.is_empty() && tok.bytes().all(|c| c.is_ascii_digit())
+                    }));
+            // Lowercase words only as `level=error`, `[error]` or the
+            // compiler / git style `error: ...` prefix.
+            let lower_ok = word.bytes().all(|c| c.is_ascii_lowercase())
+                && (matches!(prev, b'=' | b'[') || (next == b':' && b.get(j + 1) == Some(&b' ')));
+            let upper_ok = word.len() > 1 && word.bytes().all(|c| c.is_ascii_uppercase());
+            if is_close(j) && (single_ok || lower_ok || upper_ok) {
+                let lv = match word {
+                    "F" | "A" | "FTL" | "FATAL" | "PANIC" | "CRIT" | "CRITICAL" | "fatal"
+                    | "critical" | "panic" => Some(RecordLevel::Fatal),
+                    "E" | "ERR" | "ERROR" | "SEVERE" | "error" | "err" => Some(RecordLevel::Error),
+                    "W" | "WRN" | "WARN" | "WARNING" | "warn" | "warning" => {
+                        Some(RecordLevel::Warn)
+                    }
+                    "V" | "D" | "I" | "T" | "TRC" | "DBG" | "INF" | "TRACE" | "DEBUG" | "INFO"
+                    | "NOTICE" | "VERBOSE" | "debug" | "info" | "trace" | "notice" => {
+                        Some(RecordLevel::Low)
+                    }
+                    _ => None,
+                };
+                if lv.is_some() {
+                    return lv;
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn level_weight(l: Option<RecordLevel>) -> f32 {
+    match l {
+        Some(RecordLevel::Fatal) => 1.3,
+        Some(RecordLevel::Error) => 1.15,
+        Some(RecordLevel::Warn) | None => 1.0,
+        Some(RecordLevel::Low) => 0.75,
+    }
+}
+
+/// Lines that carry no event: separators (`=====`, `*****`), lone braces,
+/// progress dots, bare section headers (`Details:`), `nohup: ignoring input`.
+fn looks_content_free(pattern: &str) -> bool {
+    let p = pattern.replace("<*>", "");
+    let p = p.trim();
+    if p.is_empty() {
+        return true;
+    }
+    let letters = p.chars().filter(|c| c.is_alphabetic()).count();
+    if letters < 3 || (letters as f32) < 0.3 * p.chars().count() as f32 {
+        return true;
+    }
+    if let Some(head) = p.strip_suffix(':')
+        && head.len() <= 40
+        && head
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._()/-".contains(c))
+    {
+        return true;
+    }
+    matches!(
+        p.to_ascii_lowercase().as_str(),
+        "nohup: ignoring input" | "done" | "ok" | "success" | "..."
+    )
+}
+
 fn looks_like_milestone(pattern: &str) -> bool {
     if pattern.len() > 120 {
         return false;
@@ -1093,6 +1225,80 @@ mod tests {
     use crate::testutil::mock_file;
 
     type E<'a> = (Option<i64>, Option<&'a str>, &'a str);
+
+    #[test]
+    fn record_level_reads_common_formats() {
+        use RecordLevel::*;
+        let cases = [
+            (
+                "08-03 19:25:48.979 25875 29377 W MediaScanner: prescan",
+                Some(Warn),
+            ),
+            (
+                "08-04 11:41:19.170 32476 32476 E termux-api: java.lang.Null",
+                Some(Error),
+            ),
+            (
+                "12-10 09:03:47.405 24415 24415 D RecorderInCallService: x",
+                Some(Low),
+            ),
+            (
+                "[2026-06-14 18:29:55.707][ERR][Px90409][Tx8400] wait failed",
+                Some(Error),
+            ),
+            (
+                "2024-02-06 10:29:40,586 14452 [DEBUG] - Configuration: x",
+                Some(Low),
+            ),
+            ("F/libc    ( 1234): Fatal signal 11 (SIGSEGV)", Some(Fatal)),
+            (
+                "2024-11-09 19:13:31.069 ERROR (MainThread) [x] Unexpected",
+                Some(Error),
+            ),
+            ("time=\"x\" level=warn msg=\"slow\"", Some(Warn)),
+            (
+                "Assertion ((action) != RRC_REESTABLISH_COMPLETE) failed!",
+                None,
+            ),
+            ("Every Ionic App starts here", None),
+            (
+                "bmp280 1-0076: probe with driver bmp280 failed with error -110",
+                None,
+            ),
+            ("A detailed walkthrough of the error, its code path", None),
+            ("I think the INFO is wrong", Some(Low)),
+            (
+                "[2026-01-01 10:00:00] [error] upstream timed out",
+                Some(Error),
+            ),
+        ];
+        for (line, want) in cases {
+            assert_eq!(record_level(line), want, "{line}");
+        }
+    }
+
+    #[test]
+    fn content_free_lines() {
+        for p in [
+            "<*> ==============================",
+            "*****",
+            "{",
+            "Miscellaneous:",
+            "Exception             :",
+            "nohup: ignoring input",
+            "<*> . . . . . . <*>",
+        ] {
+            assert!(looks_content_free(p), "{p}");
+        }
+        for p in [
+            "Assertion ((action) != RRC_REESTABLISH_COMPLETE) failed!",
+            "java.lang.NullPointerException: Attempt to invoke <*>",
+            "Redis <*> crashed by signal: <*> si_code: <*>",
+            "Build FAILED.",
+        ] {
+            assert!(!looks_content_free(p), "{p}");
+        }
+    }
 
     fn normal_flow(t0: i64, pid: u32, n: usize) -> Vec<(Option<i64>, Option<String>, String)> {
         let mut v = Vec::new();

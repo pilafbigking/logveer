@@ -7,6 +7,7 @@ mod report;
 
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
 use logveer_core::diff_engine::DiffConfig;
+use logveer_core::domain::Domain;
 use logveer_core::hint::ProblemHint;
 use logveer_core::line_index::LineIndex;
 use logveer_core::redactor::{Redactor, RedactorConfig};
@@ -20,7 +21,7 @@ const USAGE: &str = "\
 logveer — compare a bad log against good baselines
 
 USAGE:
-  logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--hint TEXT] [--hint-time TIME] [--hint-window SECS] [--json [--all-lines]]
+  logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--hint TEXT] [--hint-time TIME] [--hint-window SECS] [--domain D] [--json [--all-lines]]
   logveer export --good <FILE>... --bad <FILE> (--html <OUT> | --md <OUT> | --txt <OUT>) [--top N] [--mute ID,..] [--no-redact]
   logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
@@ -33,6 +34,11 @@ USAGE:
 Free version: 1 good vs 1 bad log, each a plain file of at most 5 MB; no
 HTML export. Logveer Pro (activated in the desktop app, or with
 `logveer license`) removes the limits for the app, this command and MCP.
+
+--domain D (diff, export): where the logs come from, to rank that field's failure
+  lines higher and its routine chatter lower. One of: general (default), android,
+  modem, backend, data, k8s, network, linux, embedded, ci; or auto (use the
+  suggested domain, if any).
 
 diff, segments and lines also take a filter, applied to every file before comparing:
   --app NAME   keep an Android app's processes (pids found per file from
@@ -327,7 +333,24 @@ fn diff_config(a: &Args) -> Result<DiffConfig, String> {
             time_window_secs,
         });
     }
+    if let Some(d) = a.one("--domain")
+        && !d.eq_ignore_ascii_case("auto")
+    {
+        cfg.domain = Domain::from_id(&d).ok_or_else(|| {
+            let ids: Vec<&str> = Domain::ALL.iter().map(|d| d.id()).collect();
+            format!("--domain: unknown {d:?}; one of {} or auto", ids.join(", "))
+        })?;
+    }
     Ok(cfg)
+}
+
+/// `--domain auto`: take the suggested domain once the files are open.
+fn resolve_auto_domain(a: &Args, an: &Analysis, cfg: &mut DiffConfig) {
+    if a.one("--domain")
+        .is_some_and(|d| d.eq_ignore_ascii_case("auto"))
+    {
+        cfg.domain = an.suggest_domain().map_or(Domain::General, |(d, _)| d);
+    }
 }
 
 /// Report export; redacted unless `--no-redact`. `--html` requires Pro;
@@ -348,8 +371,9 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
         return Err("missing --html, --md, or --txt".into());
     };
     let out = PathBuf::from(&out_str);
-    let cfg = diff_config(&a)?;
+    let mut cfg = diff_config(&a)?;
     let an = open(&a)?;
+    resolve_auto_domain(&a, &an, &mut cfg);
     let s = an.diff(&cfg);
     let top = a.num("--top", 30)?;
     let mut sc = if a.flag("--no-redact") {
@@ -458,12 +482,14 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
 fn cmd_diff(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
     let top = a.num("--top", 20)?;
-    let cfg = diff_config(&a)?;
+    let mut cfg = diff_config(&a)?;
     let an = open(&a)?;
+    resolve_auto_domain(&a, &an, &mut cfg);
     let s = an.diff(&cfg);
     let mut sc = Scrub(None);
     if a.flag("--json") {
         let mut v = report::diff_report(&an, &s, top, &mut sc);
+        v["domain"] = serde_json::json!(cfg.domain.id());
         if a.flag("--all-lines") {
             add_all_bad_lines(&an, &mut v);
         }
@@ -480,6 +506,15 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
     );
     if let Some(app) = an.guessed_app() {
         println!("  --app auto: {app}");
+    }
+    if cfg.domain != Domain::General {
+        println!("  domain: {}", cfg.domain.id());
+    } else if let Some((d, n)) = an.suggest_domain() {
+        println!(
+            "  looks like {} logs ({n} typical templates): try --domain {}",
+            d.id(),
+            d.id()
+        );
     }
     for (i, f) in an.filter_stats().iter().enumerate() {
         let label = if i < an.n_good() {

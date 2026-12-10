@@ -465,6 +465,20 @@ impl Analysis {
         Ok(&self.files[self.abs(r)?])
     }
 
+    /// Guess which field the bad log comes from (see [`crate::domain`]).
+    /// A suggestion for the user; [`Analysis::diff`] never applies it.
+    pub fn suggest_domain(&self) -> Option<(crate::domain::Domain, usize)> {
+        let bad = self.bad();
+        let mut ids: Vec<u32> = bad.template_index.keys().copied().collect();
+        if ids.is_empty() {
+            let set: std::collections::BTreeSet<u32> =
+                bad.entry_templates.iter().copied().collect();
+            ids = set.into_iter().collect();
+        }
+        ids.sort_unstable();
+        crate::domain::Domain::detect(ids.iter().map(|&t| self.drain.template_pattern(t)))
+    }
+
     /// Global diff. `elapsed_ms` = indexing + diff time.
     pub fn diff(&self, cfg: &DiffConfig) -> DiffSummary {
         let t = Instant::now();

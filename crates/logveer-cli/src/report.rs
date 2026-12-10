@@ -190,6 +190,9 @@ pub fn diff_report(a: &Analysis, s: &DiffSummary, top: usize, sc: &mut Scrub) ->
     if let Some(app) = a.guessed_app() {
         out["guessed_app"] = json!(app);
     }
+    if let Some((d, n)) = a.suggest_domain() {
+        out["suggested_domain"] = json!({"id": d.id(), "evidence": n});
+    }
     if let Some(app) = a.suggest_app().ok().flatten() {
         out["suggested_app"] = json!(app);
         out["hint"] = json!(format!(

@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod bundle;
 pub mod decoder;
 pub mod diff_engine;
+pub mod domain;
 pub mod drain;
 pub mod error;
 pub mod hint;

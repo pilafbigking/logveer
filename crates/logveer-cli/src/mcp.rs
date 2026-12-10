@@ -8,6 +8,7 @@
 use crate::report::{self, Scrub};
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
 use logveer_core::diff_engine::DiffConfig;
+use logveer_core::domain::Domain;
 use logveer_core::hint::ProblemHint;
 use logveer_core::redactor::{Redactor, RedactorConfig};
 use serde_json::{Value, json};
@@ -80,6 +81,12 @@ fn tools() -> Value {
             "approx_time": {"type": "string"},
             "time_window_secs": {"type": "integer"}
         }
+    });
+    diff["domain"] = json!({
+        "type": "string",
+        "enum": ["general", "android", "modem", "backend", "data", "k8s", "network", "linux", "embedded", "ci", "auto"],
+        "default": "general",
+        "description": "Where the logs come from: ranks that field's failure lines higher and its routine chatter lower. \"auto\" uses suggested_domain from the result, if any."
     });
     let mut seg = paths_schema();
     seg["source"] =
@@ -213,14 +220,31 @@ impl Server {
             None | Some(Value::Null) => None,
             Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("hint: {e}"))?),
         };
+        let domain_arg = args
+            .get("domain")
+            .and_then(Value::as_str)
+            .unwrap_or("general");
+        let fixed = if domain_arg.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(
+                Domain::from_id(domain_arg)
+                    .ok_or_else(|| format!("domain: unknown {domain_arg:?}"))?,
+            )
+        };
         let mut sc = scrub(args)?;
         let a = self.analysis(args)?;
+        let domain =
+            fixed.unwrap_or_else(|| a.suggest_domain().map_or(Domain::General, |(d, _)| d));
         let cfg = DiffConfig {
             hint,
+            domain,
             ..DiffConfig::default()
         };
         let s = a.diff(&cfg);
-        Ok(report::diff_report(a, &s, top, &mut sc))
+        let mut v = report::diff_report(a, &s, top, &mut sc);
+        v["domain"] = json!(domain.id());
+        Ok(v)
     }
 
     fn find_similar(&mut self, args: &Value) -> Result<Value, String> {
