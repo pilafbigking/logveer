@@ -29,12 +29,12 @@
 //! by mean and by worst case. Transitions absent from the baselines are left
 //! to the template categories.
 
-use crate::domain::Domain;
+use crate::domain::{self, Domain, Platform};
 use crate::drain::{Drain, SlotStats};
 use crate::hint::{self, ProblemHint};
 use crate::indexer;
 use crate::models::{
-    DiffCategory, DiffSummary, EntryRange, IndexedLogFile, LocalDiffResult, LogTemplate,
+    DiffCategory, DiffSummary, EntryRange, FxBuild, IndexedLogFile, LocalDiffResult, LogTemplate,
     NumericDrift, OrderAnomaly, TemplateDiffItem, TimingAnomaly,
 };
 use std::collections::{BTreeSet, HashMap};
@@ -178,6 +178,8 @@ struct Side {
     counts: HashMap<u32, TplCount>,
     pairs: HashMap<(u32, u32), PairAgg>,
     seq_pairs: SeqPairs,
+    /// Entries per module (tag): (total, in the first half of `range`).
+    modules: HashMap<String, (usize, usize)>,
 }
 
 impl Side {
@@ -208,6 +210,8 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
     let mut seq_prev: HashMap<Option<&str>, (u32, usize)> = HashMap::new();
     let multi_member = file.meta.members.len() > 1;
     let mut last_member: Option<&str> = None;
+    let mut modules: HashMap<&str, (usize, usize), FxBuild> = HashMap::with_hasher(FxBuild);
+    let half = range.0 + (range.1 - range.0) / 2;
 
     for i in range.0..range.1 {
         let t = file.entry_templates[i];
@@ -233,6 +237,13 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
         }
 
         let module = file.entry_modules.get(i);
+        if let Some(m) = module {
+            let c = modules.entry(m).or_default();
+            c.0 += 1;
+            if i < half {
+                c.1 += 1;
+            }
+        }
         if let Some(&(pt, pe)) = seq_prev.get(&module) {
             let key = (module.map(str::to_owned), pt, t);
             seq_pairs
@@ -270,6 +281,10 @@ fn scan(file_idx: usize, file: &IndexedLogFile, range: EntryRange, max_samples: 
         counts,
         pairs,
         seq_pairs,
+        modules: modules
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
     }
 }
 
@@ -289,11 +304,13 @@ fn analyze(
     drain: &Drain,
     cfg: &DiffConfig,
 ) -> Analysis {
+    let good_files: Vec<&IndexedLogFile> = goods.iter().map(|g| g.1).collect();
     let goods: Vec<Side> = goods
         .iter()
         .map(|&(fi, f, r)| scan(fi, f, r, cfg.max_samples))
         .collect();
     let bad = scan(usize::MAX, bad_file, bad_range, cfg.max_samples);
+    let split = platform_split(&goods, &bad, drain);
     let n = goods.len().max(1);
     let muted: BTreeSet<u32> = cfg.muted_templates.iter().copied().collect();
     let freq = cfg.freq_ratio.max(1.0) as f64;
@@ -308,10 +325,19 @@ fn analyze(
         category: DiffCategory,
         base: f32,
         min_good_first: usize,
+        /// Environment multiplier: CI boilerplate, chip-platform-only lines,
+        /// templates only some baselines have. 1.0 = none.
+        env_mul: f32,
     }
     let mut pending: Vec<Pending> = Vec::new();
     let mut first_div: Option<usize> = None;
     let mut first_div_meaningful: Option<usize> = None;
+    // Anchor of the proximity bonus. Like `first_div_meaningful` but CI
+    // boilerplate may set it: on CI logs that leaves the anchor at the
+    // checkout step, i.e. no proximity bonus for setup-phase lines that
+    // happen to precede the failure (CiDiff 100: @1 91% vs 89% when the
+    // anchor skips boilerplate too).
+    let mut proximity_anchor: Option<usize> = None;
     let mut spike_div: Option<usize> = None;
 
     for t in tids {
@@ -368,17 +394,49 @@ fn analyze(
 
         let pattern = drain.template_pattern(t).to_owned();
         let bad_tc = bad.counts.get(&t);
+        let mut env_mul = 1.0;
+        let ci_noise = looks_like_ci_noise(&pattern);
+        if ci_noise {
+            env_mul *= CI_NOISE_MUL;
+        }
+        if let Some(sp) = split {
+            env_mul *= platform_noise_mul(
+                sp,
+                t,
+                &category,
+                &pattern,
+                &goods,
+                &good_files,
+                &bad,
+                bad_file,
+            );
+        }
+        if goods.len() >= 2
+            && coverage > 0
+            && coverage < goods.len()
+            && matches!(
+                category,
+                DiffCategory::FreqSpike | DiffCategory::NumericDrift | DiffCategory::OnlyInGood
+            )
+            && !looks_like_error(&pattern)
+            && !looks_like_code_crash(&pattern)
+        {
+            env_mul *= PARTIAL_BASELINE_MUL;
+        }
         if category == DiffCategory::OnlyInBad
             && let Some(c) = bad_tc
         {
             first_div = Some(first_div.map_or(c.first, |d: usize| d.min(c.first)));
-            if !looks_like_comment_or_config(&pattern)
+            let meaningful = !looks_like_comment_or_config(&pattern)
                 && (looks_like_error(&pattern)
                     || looks_like_code_crash(&pattern)
-                    || !looks_like_env_or_banner_noise(&pattern))
-            {
-                first_div_meaningful =
-                    Some(first_div_meaningful.map_or(c.first, |d: usize| d.min(c.first)));
+                    || !looks_like_env_or_banner_noise(&pattern));
+            let min = |v: Option<usize>| Some(v.map_or(c.first, |d: usize| d.min(c.first)));
+            if meaningful && env_mul >= 1.0 {
+                first_div_meaningful = min(first_div_meaningful);
+            }
+            if meaningful && (env_mul >= 1.0 || (ci_noise && env_mul >= CI_NOISE_MUL)) {
+                proximity_anchor = min(proximity_anchor);
             }
         }
         if category == DiffCategory::FreqSpike {
@@ -426,6 +484,7 @@ fn analyze(
             category,
             base,
             min_good_first,
+            env_mul,
         });
     }
 
@@ -469,10 +528,11 @@ fn analyze(
     let hint_terms = active_hint.map(|h| hint::extract_hint_terms(&h.description));
 
     let first_divergence = first_div_meaningful.or(first_div).or(spike_div);
+    let anchor = proximity_anchor.or(first_div).or(spike_div);
     let mut items: Vec<TemplateDiffItem> = pending
         .into_iter()
         .map(|p| {
-            let mut s = p.base;
+            let mut s = p.base * p.env_mul;
             let is_comment_cfg = looks_like_comment_or_config(&p.template.pattern);
             let is_err = !is_comment_cfg && looks_like_error(&p.template.pattern);
             let is_crash = !is_comment_cfg && looks_like_code_crash(&p.template.pattern);
@@ -498,7 +558,7 @@ fn analyze(
             {
                 s *= 0.45;
             }
-            if let (Some(d), Some(f)) = (first_divergence, p.template.first_bad_entry) {
+            if let (Some(d), Some(f)) = (anchor, p.template.first_bad_entry) {
                 s *= 1.0 + 1.0 / (1.0 + f.abs_diff(d) as f32 / 50.0);
             }
             s *= cfg.domain.weight(&p.template.pattern);
@@ -858,6 +918,320 @@ fn order_anomalies(
     out
 }
 
+// ---------------------------------------------------------------------------
+// Environment differences: lines that differ only because the two runs were
+// set up differently (CI trigger, chip platform, baseline variance). They are
+// moved down, never removed, and never count as the first divergence.
+
+/// CI runner / checkout / dependency-setup boilerplate and echoed script
+/// source.
+const CI_NOISE_MUL: f32 = 0.35;
+/// Lines printed only by one chip vendor's BSP when the two logs come from
+/// different platforms.
+const PLATFORM_MUL: f32 = 0.3;
+/// Templates that only some of several baselines have (run-to-run variance).
+const PARTIAL_BASELINE_MUL: f32 = 0.6;
+
+/// Echoed shell script source (`echo "..."`, `if [ ... ]; then`, `fi`,
+/// `export X=...`, `exit 1`, GitHub's `##[group]Run ...` step header and
+/// `shell: /usr/bin/bash -e {0}` lines): the run printing its own script, not
+/// an event. True even when the source mentions errors (`echo "::error ..."`);
+/// the real error line follows separately. `low` is lower-case.
+fn looks_like_shell_source(low: &str) -> bool {
+    let t = low.trim();
+    let t = t.strip_prefix("+ ").unwrap_or(t).trim_start();
+    const PREFIXES: &[&str] = &[
+        "echo ",
+        "echo\t",
+        "printf \"",
+        "printf '",
+        "if [",
+        "if test ",
+        "if ! ",
+        "elif ",
+        "while [",
+        "while true",
+        "until ",
+        "export ",
+        "set -e",
+        "set -x",
+        "set -u",
+        "set -o",
+        "set +e",
+        "set +x",
+        "shopt ",
+        "##[group]run ",
+        "shell: /usr/bin/bash",
+        "shell: /bin/bash",
+        "shell: bash",
+        "shell: sh",
+        "shell: /bin/sh",
+        "shell: pwsh",
+        "shell: c:\\",
+    ];
+    if PREFIXES.iter().any(|p| t.starts_with(p)) {
+        return true;
+    }
+    if matches!(
+        t,
+        "then" | "else" | "fi" | "done" | "do" | "esac" | "{" | "}" | "fi;" | "done;"
+    ) {
+        return true;
+    }
+    if let Some(rest) = t.strip_prefix("exit ") {
+        let r = rest.trim();
+        return r == "<*>" || (!r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()));
+    }
+    if let Some(rest) = t.strip_prefix("for ") {
+        return rest.contains(" in ") && (rest.ends_with("; do") || rest.ends_with(';'));
+    }
+    false
+}
+
+/// GitHub Actions / GitLab runner and checkout chatter, cache and
+/// dependency-install progress: present or not depending on how the run was
+/// triggered (pull request vs push, cache hit vs miss). Real errors in these
+/// phases (`##[error]`, `npm ERR!`, failed downloads) are not noise.
+fn looks_like_ci_noise(pattern: &str) -> bool {
+    let low = pattern.trim().to_ascii_lowercase();
+    if looks_like_shell_source(&low) {
+        return true;
+    }
+    if low.starts_with("##[error]")
+        || low.starts_with("::error")
+        || looks_like_error(&low)
+        || looks_like_code_crash(&low)
+    {
+        return false;
+    }
+    const PREFIXES: &[&str] = &[
+        "::add-matcher::",
+        "::remove-matcher",
+        "::group::",
+        "::endgroup::",
+        "::add-mask::",
+        "##[group]",
+        "##[endgroup]",
+        "##[add-matcher]",
+        "secret source:",
+        "note: switching to '",
+        "you are in 'detached head' state",
+        "changes and commit them, and you can discard",
+        "state without impacting any branches",
+        "if you want to create a new branch to retain",
+        "do so (now or later) by using -c",
+        "git switch -c",
+        "or undo this operation with",
+        "git switch -",
+        "turn off this advice by setting",
+        "head is now at ",
+        "/usr/bin/git ",
+        "[command]/usr/bin/git ",
+        "\"c:\\program files\\git\\bin\\git.exe\"",
+        "git version ",
+        "switched to a new branch",
+        "switched to branch",
+        "reset branch '",
+        "receiving objects:",
+        "resolving deltas:",
+        "remote: counting objects",
+        "remote: compressing objects",
+        "remote: enumerating objects",
+        "remote: total ",
+        "cloning into '",
+        "from https://github.com/",
+        "* [new ",
+        "* branch ",
+        "syncing repository:",
+        "getting git version info",
+        "initializing the repository",
+        "disabling automatic garbage collection",
+        "setting up auth",
+        "fetching the repository",
+        "determining the checkout info",
+        "checking out the ref",
+        "temporarily overriding home",
+        "adding repository directory to the temporary git global config",
+        "deleting the contents of",
+        "cleaning up orphan processes",
+        "post job cleanup",
+        "persisting credentials",
+        "getting action download info",
+        "download action repository",
+        "download immutable action package",
+        "prepare workflow directory",
+        "prepare all required actions",
+        "complete job name",
+        "job is about to start running",
+        "current runner version",
+        "runner image provisioner",
+        "image release:",
+        "included software:",
+        "github_token permissions",
+        "requested labels:",
+        "job defined at:",
+        "waiting for a runner",
+        "hint: ",
+        "cache restored",
+        "cache not found",
+        "cache hit",
+        "cache saved",
+        "cache size:",
+        "post run actions/",
+        "post cache ",
+        "requirement already satisfied",
+        "collecting ",
+        "installing collected packages",
+        "successfully installed",
+        "using cached ",
+        "reading package lists",
+        "building dependency tree",
+        "reading state information",
+        "selecting previously unselected package",
+        "preparing to unpack",
+        "unpacking ",
+        "processing triggers for",
+        "go: downloading ",
+        "npm warn deprecated",
+        "pulling fs layer",
+        "pull complete",
+        "verifying checksum",
+        "download complete",
+        "digest: sha256:",
+        "status: downloaded newer image",
+    ];
+    if PREFIXES.iter().any(|p| low.starts_with(p)) {
+        return true;
+    }
+    if matches!(
+        low.as_str(),
+        "hint:" | "branch 'main' set up to track 'origin/main'."
+    ) {
+        return true;
+    }
+    // `Received 1234 of 5678 (21.7%), 1.2 MBs/sec`, `Get:12 http://...`,
+    // `Hit:3 http://...`, `branch 'x' set up to track 'origin/x'.`
+    (low.starts_with("received ") && low.contains(" of ") && low.contains("mbs/sec"))
+        || ((low.starts_with("get:") || low.starts_with("hit:") || low.starts_with("ign:"))
+            && low.contains("http"))
+        || (low.starts_with("branch '") && low.contains("set up to track"))
+}
+
+/// Dominant chip vendor of the baselines and of the bad log, when they
+/// differ clearly: each side has its own vendor in at least 0.2% of entries
+/// (and 10 entries), and shows the other side's vendor at under a tenth of
+/// that rate. Counted from tags and template patterns.
+fn platform_split(goods: &[Side], bad: &Side, drain: &Drain) -> Option<(Platform, Platform)> {
+    let score = |sides: &[&Side]| -> ([f64; 4], usize) {
+        let mut c = [0usize; 4];
+        let mut entries = 0;
+        for s in sides {
+            entries += s.entries();
+            for (m, &(n, _)) in &s.modules {
+                if let Some(p) = Platform::of_text(m) {
+                    c[p as usize] += n;
+                }
+            }
+            for (&t, tc) in &s.counts {
+                if let Some(p) = Platform::of_text(drain.template_pattern(t)) {
+                    c[p as usize] += tc.count;
+                }
+            }
+        }
+        let e = entries.max(1) as f64;
+        (c.map(|x| x as f64 / e), entries)
+    };
+    let (g, ge) = score(&goods.iter().collect::<Vec<_>>());
+    let (b, be) = score(&[bad]);
+    let dominant = |r: &[f64; 4], entries: usize| -> Option<usize> {
+        let (i, &v) = r.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+        (v >= 0.002 && v * entries as f64 >= 10.0).then_some(i)
+    };
+    let (gi, bi) = (dominant(&g, ge)?, dominant(&b, be)?);
+    if gi == bi || g[bi] * 10.0 > b[bi] || b[gi] * 10.0 > g[gi] {
+        return None;
+    }
+    Some((Platform::ALL[gi], Platform::ALL[bi]))
+}
+
+/// Last entry of template `t` inside `range`, when the file keeps positions.
+fn last_in_range(f: &IndexedLogFile, t: u32, (s, e): EntryRange) -> Option<usize> {
+    if f.meta.low_memory {
+        return None;
+    }
+    let pos = f.template_index.get(&t)?;
+    let hi = pos.partition_point(|&p| (p as usize) < e);
+    pos[..hi].last().map(|&p| p as usize).filter(|&p| p >= s)
+}
+
+/// Multiplier for a one-sided template when the two sides run on different
+/// chip platforms (`split`): lines from the vendor's own tags or drivers
+/// (`mtk_charger`, `vendor.qti.*`, `kgsl`), and lines from a tag that only
+/// this side has, is steady over its whole log and is spread over time,
+/// move down. Platform-neutral tags (framework, runtime, crash reports,
+/// telephony) and error-level lines keep their weight, except vendor errors
+/// that repeat steadily from the first to the last quarter of the log
+/// (background complaints of that BSP, not the failure).
+#[allow(clippy::too_many_arguments)]
+fn platform_noise_mul(
+    split: (Platform, Platform),
+    t: u32,
+    category: &DiffCategory,
+    pattern: &str,
+    goods: &[Side],
+    good_files: &[&IndexedLogFile],
+    bad: &Side,
+    bad_file: &IndexedLogFile,
+) -> f32 {
+    let (own, file, others): (&Side, &IndexedLogFile, Vec<&Side>) = match category {
+        DiffCategory::OnlyInBad => (bad, bad_file, goods.iter().collect()),
+        DiffCategory::OnlyInGood => {
+            let Some(i) = goods.iter().position(|g| g.count(t) > 0) else {
+                return 1.0;
+            };
+            (&goods[i], good_files[i], vec![bad])
+        }
+        _ => return 1.0,
+    };
+    let Some(tc) = own.counts.get(&t) else {
+        return 1.0;
+    };
+    let first = tc.first;
+    let module = file.entry_modules.get(first);
+    if module.is_some_and(domain::is_platform_neutral_tag) {
+        return 1.0;
+    }
+    let vendor = module
+        .and_then(Platform::of_text)
+        .or_else(|| Platform::of_text(pattern))
+        .is_some_and(|p| p == split.0 || p == split.1);
+    let single_module = module.is_some_and(|m| {
+        others.iter().all(|o| !o.modules.contains_key(m))
+            && own
+                .modules
+                .get(m)
+                .is_some_and(|&(n, h)| n >= 5 && h > 0 && h < n)
+    });
+    if !vendor && !single_module {
+        return 1.0;
+    }
+    let (s, e) = own.range;
+    let len = e - s;
+    let last = last_in_range(file, t, own.range);
+    let spread = tc.count >= 2 && first < s + len / 2 && last.is_some_and(|l| l >= s + len / 2);
+    let whole = tc.count >= 5 && first < s + len / 4 && last.is_some_and(|l| l >= e - len / 4);
+    let err_level = indexer::read_entry_text(file, first).is_ok_and(|txt| {
+        matches!(
+            record_level(txt.lines().next().unwrap_or("")),
+            Some(RecordLevel::Error | RecordLevel::Fatal)
+        )
+    });
+    if err_level || looks_like_error(pattern) || looks_like_code_crash(pattern) {
+        return if vendor && whole { PLATFORM_MUL } else { 1.0 };
+    }
+    if vendor || spread { PLATFORM_MUL } else { 1.0 }
+}
+
 /// How many top-ranked items get the level / content-free second pass.
 const LEVEL_PASS_ITEMS: usize = 500;
 const TERMINAL_MUL: f32 = 1.5;
@@ -1134,6 +1508,10 @@ fn looks_like_code_crash(pattern: &str) -> bool {
 
 fn looks_like_comment_or_config(pattern: &str) -> bool {
     let trimmed = pattern.trim_start();
+    // `##[error]` / `##[warning]` are GitHub Actions annotations, not comments.
+    if trimmed.starts_with("##[") {
+        return false;
+    }
     if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with(';') {
         return true;
     }
@@ -1693,6 +2071,138 @@ mod tests {
         assert!(s.items[0].template.pattern.starts_with("sync"));
         assert_eq!(s.items[0].template.good_file_coverage, 2);
         assert_eq!(s.items[0].template.good_total_files, 3);
+    }
+
+    #[test]
+    fn ci_noise_lines() {
+        for yes in [
+            "Secret source: None",
+            "Note: switching to 'refs/remotes/pull/<*>/merge'.",
+            "You are in 'detached HEAD' state. You can look around, make experimental",
+            "::group::Getting Git version info",
+            "##[group]Run actions/checkout@v4",
+            "/usr/bin/git -c protocol.version=<*> fetch --prune --progress",
+            "HEAD is now at <*> Merge branch 'develop'",
+            "Received <*> of <*> (<*>%), <*> MBs/sec",
+            "Requirement already satisfied: numpy in /opt/x",
+            "echo \"::error file=a.py::lint failed\"",
+            "if [ \"$STATUS\" != \"ok\" ]; then",
+            "fi",
+            "exit <*>",
+            "shell: /usr/bin/bash -e <*>",
+            "for f in *.log; do",
+            "Get:<*> http://azure.archive.ubuntu.com/ubuntu jammy InRelease",
+        ] {
+            assert!(looks_like_ci_noise(yes), "{yes}");
+        }
+        for no in [
+            "##[error]Process completed with exit code <*>",
+            "Error: Cannot find module 'x'",
+            "npm ERR! code ELIFECYCLE",
+            "Collecting foo failed: connection refused",
+            "AssertionError: expected 1 got 2",
+            "FAIL github.com/a/b <*>",
+            "error[E0308]: mismatched types",
+            "exit status 1 from step",
+            "fixed a bug",
+            "for the record",
+        ] {
+            assert!(!looks_like_ci_noise(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn ci_boilerplate_ranks_below_the_real_error() {
+        let mut d = drain();
+        let g = file(&mut d, 0, &normal_flow(0, 1, 40));
+        let mut rows = normal_flow(0, 1, 40);
+        let at = |i: usize| Some(10 + i as i64);
+        for (i, l) in [
+            "Secret source: None",
+            "Note: switching to 'refs/remotes/pull/42/merge'.",
+            "You are in 'detached HEAD' state. You can look around, make experimental",
+            "echo \"::error file=a.py::lint failed\"",
+        ]
+        .iter()
+        .enumerate()
+        {
+            rows.insert(1 + i, (at(i), None, (*l).into()));
+        }
+        rows.push((
+            Some(9_000),
+            None,
+            "##[error]Process completed with exit code 1".into(),
+        ));
+        let b = file(&mut d, 1, &rows);
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        assert!(
+            s.items[0].template.pattern.starts_with("##[error]"),
+            "{:#?}",
+            s.items
+        );
+        assert_eq!(s.items.len(), 5, "boilerplate stays listed");
+        assert_eq!(s.first_divergence_bad_entry, Some(rows.len() - 1));
+    }
+
+    /// Rows of a phone log: app flow plus vendor background on `tags`.
+    fn device_rows(tags: &[&str], n: usize) -> Vec<(Option<i64>, Option<String>, String)> {
+        let mut rows = normal_flow(0, 1, n);
+        let len = rows.len();
+        for (k, i) in (0..len)
+            .step_by(4)
+            .enumerate()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            let tag = tags[k % tags.len()];
+            rows.insert(
+                i + 1,
+                (
+                    Some(i as i64 * 60 + 1),
+                    Some(tag.into()),
+                    format!("{tag} periodic report value={k}"),
+                ),
+            );
+        }
+        rows
+    }
+
+    #[test]
+    fn vendor_lines_move_down_only_across_platforms() {
+        let fault = (
+            Some(5_000),
+            Some("net".into()),
+            "socket reset by peer".to_string(),
+        );
+        let score = |good_tags: &[&str]| {
+            let mut d = drain();
+            let g = file(&mut d, 0, &device_rows(good_tags, 60));
+            let mut rows = device_rows(&["mtk_charger", "mtkpower@impl", "ccci_fsd"], 60);
+            let mid = rows.len() / 2;
+            rows.insert(mid, fault.clone());
+            let b = file(&mut d, 1, &rows);
+            let s = diff(&[g], &b, &d, &DiffConfig::default());
+            let vendor = s
+                .items
+                .iter()
+                .find(|it| it.template.pattern.starts_with("mtk_charger"))
+                .map(|it| it.severity_score)
+                .expect("vendor line stays listed");
+            (
+                s.items[0].template.pattern.clone(),
+                vendor,
+                s.first_divergence_bad_entry,
+                mid,
+            )
+        };
+        // Qualcomm baseline vs MediaTek bad log: vendor lines move down.
+        let (top, cross, first, mid) = score(&["vendor.qti.hardware.perf", "kgsl", "cnss-daemon"]);
+        assert_eq!(top, "socket reset by peer");
+        assert_eq!(first, Some(mid));
+        // Baseline without any vendor tags: no platform split, no demotion.
+        let (_, same, ..) = score(&["sensors", "thermal", "battery"]);
+        assert!(cross < same * 0.5, "cross {cross} same {same}");
     }
 
     #[test]

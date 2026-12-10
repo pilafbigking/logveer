@@ -13,6 +13,13 @@
 //! - [`Scenario::EmbeddedBoot`]: an embedded Linux device's syslog (RFC 5424).
 //!   An I²C sensor probe times out during boot; the sensor daemon then waits
 //!   for its device forever and the application never reports ready.
+//! - [`Scenario::CrossPlatformWifi`]: Android logcat from two phones on
+//!   different chips: the good runs on a Qualcomm phone, the bad run on a
+//!   MediaTek phone, so each side carries its own vendor tags and driver
+//!   lines (`vendor.qti.*`, `kgsl`, `cnss-daemon` vs `mtkpower@impl`,
+//!   `[mtk charger]`, `ccci_fsd`). Wi-Fi drops in every run; in the bad run
+//!   the app's sync client retries in a storm with no backoff instead of
+//!   waiting for the network. The vendor-only lines must not hide it.
 //!
 //! Deterministic for a given seed. [`ScenarioTruth`] says where the fault is.
 
@@ -25,13 +32,15 @@ pub enum Scenario {
     MobileReconnect,
     ServerCascade,
     EmbeddedBoot,
+    CrossPlatformWifi,
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 3] = [
+    pub const ALL: [Scenario; 4] = [
         Scenario::MobileReconnect,
         Scenario::ServerCascade,
         Scenario::EmbeddedBoot,
+        Scenario::CrossPlatformWifi,
     ];
 
     /// Short id used in file and folder names.
@@ -40,6 +49,7 @@ impl Scenario {
             Scenario::MobileReconnect => "mobile-reconnect",
             Scenario::ServerCascade => "server-cascade",
             Scenario::EmbeddedBoot => "embedded-boot",
+            Scenario::CrossPlatformWifi => "xplat-wifi-retry",
         }
     }
 
@@ -53,6 +63,7 @@ impl Scenario {
             Scenario::MobileReconnect => 3 << 20,
             Scenario::ServerCascade => 3 << 20,
             Scenario::EmbeddedBoot => 600 << 10,
+            Scenario::CrossPlatformWifi => 3 << 20,
         }
     }
 }
@@ -131,6 +142,7 @@ pub fn generate(
         Scenario::MobileReconnect => mobile(&mut o, &mut rng, bad, target_bytes)?,
         Scenario::ServerCascade => server(&mut o, &mut rng, bad, target_bytes)?,
         Scenario::EmbeddedBoot => boot(&mut o, &mut rng, bad, target_bytes)?,
+        Scenario::CrossPlatformWifi => xplat(&mut o, &mut rng, bad, target_bytes)?,
     }
     Ok(o.truth)
 }
@@ -349,6 +361,328 @@ fn mobile<O: Write>(o: &mut Out<O>, rng: &mut Rng, bad: bool, target: usize) -> 
                 ),
             ))?;
         }
+    }
+    Ok(())
+}
+
+// ---------- cross-platform: Qualcomm good runs, MediaTek bad run ----------
+
+/// One line of chip-vendor background (perf HAL, charger, modem, GPU,
+/// thermal). Good runs (`bad == false`) are on a Qualcomm phone, the bad run
+/// on a MediaTek phone; none of these lines is about the fault.
+fn vendor_line(rng: &mut Rng, t: i64, bad: bool) -> String {
+    let n = |rng: &mut Rng, lo, hi| rng.range(lo, hi);
+    if bad {
+        match rng.range(0, 6) {
+            0 => {
+                let (h, d) = (n(rng, 1, 40), n(rng, 50, 3000));
+                logcat(
+                    t,
+                    812,
+                    845,
+                    'I',
+                    "mtkpower@impl",
+                    &format!("[mtkPowerMsgHdl] power_hint={h} duration={d}"),
+                )
+            }
+            1 => {
+                let (v, i, c) = (n(rng, 3800, 4350), n(rng, 100, 2400), n(rng, 25, 41));
+                logcat(
+                    t,
+                    0,
+                    0,
+                    'I',
+                    "kernel",
+                    &format!("[mtk charger] vbat={v} ibat={i} temp={c}"),
+                )
+            }
+            2 => {
+                let b = n(rng, 16, 4096);
+                logcat(
+                    t,
+                    655,
+                    671,
+                    'D',
+                    "ccci_fsd",
+                    &format!("md1 fsd read {b} bytes from nvram"),
+                )
+            }
+            3 => {
+                let c = n(rng, 0, 7);
+                logcat(
+                    t,
+                    812,
+                    850,
+                    'I',
+                    "PowerHalWrapper",
+                    &format!("boost cpu{c} freq={}MHz", n(rng, 600, 2600)),
+                )
+            }
+            4 => logcat(
+                t,
+                905,
+                905,
+                'D',
+                "thermal_repeater",
+                &format!("sensor=soc_max temp={}", n(rng, 30_000, 48_000)),
+            ),
+            5 => logcat(
+                t,
+                655,
+                680,
+                'E',
+                "ccci_mdinit",
+                &format!("md1 status poll failed (ret=-{}), will retry", n(rng, 1, 3)),
+            ),
+            _ => {
+                let r = n(rng, 40, 70);
+                logcat(
+                    t,
+                    0,
+                    0,
+                    'D',
+                    "kernel",
+                    &format!("wlan: [mtk_wifi] rssi=-{r} tx_rate={}", n(rng, 6, 866)),
+                )
+            }
+        }
+    } else {
+        match rng.range(0, 5) {
+            0 => {
+                let (h, d) = (n(rng, 1, 40), n(rng, 50, 3000));
+                logcat(
+                    t,
+                    790,
+                    801,
+                    'I',
+                    "ANDR-PERF-MPCTL",
+                    &format!("Perflock acquired handle={h} duration={d}ms"),
+                )
+            }
+            1 => logcat(
+                t,
+                790,
+                803,
+                'D',
+                "vendor.qti.hardware.perf@2.2-service",
+                &format!(
+                    "perf hint 0x{:x} dur={}",
+                    n(rng, 0x1000, 0x10ff),
+                    n(rng, 10, 2000)
+                ),
+            ),
+            2 => logcat(
+                t,
+                0,
+                0,
+                'I',
+                "kernel",
+                &format!("msm_thermal: cpu{} temp={}", n(rng, 0, 7), n(rng, 30, 48)),
+            ),
+            3 => logcat(
+                t,
+                1012,
+                1030,
+                'D',
+                "cnss-daemon",
+                &format!("wlfw: QMI ind: fw_mem_ready len={}", n(rng, 64, 4096)),
+            ),
+            4 => logcat(
+                t,
+                0,
+                0,
+                'D',
+                "kgsl",
+                &format!("kgsl-3d0: gpu busy {}%", n(rng, 1, 99)),
+            ),
+            _ => logcat(
+                t,
+                1100,
+                1100,
+                'W',
+                "qcrild",
+                &format!("[qmi] voice ind client={} ignored", n(rng, 1, 9)),
+            ),
+        }
+    }
+}
+
+fn xplat<O: Write>(o: &mut Out<O>, rng: &mut Rng, bad: bool, target: usize) -> io::Result<()> {
+    let pid = 5000 + rng.range(0, 900) as u32;
+    let (ui, sync, wifi) = (pid, pid + 23, 1400);
+    let mut t: i64 = 10 * 3_600_000 + rng.range(0, 3_000_000) as i64;
+    let drop_at = target * 50 / 100;
+    let mut dropped = false;
+    let mut storming = false;
+    let mut seq = 1u64;
+
+    // Boot-time vendor init, once per run.
+    let init: &[(&str, &str)] = if bad {
+        &[
+            (
+                "mtkpower@impl",
+                "mtkpower HAL service started, config /vendor/etc/power_app_cfg.xml",
+            ),
+            ("ccci_mdinit", "md1 boot ready, ccci state=READY"),
+            ("kernel", "[mtk charger] charger type=STANDARD_HOST"),
+        ]
+    } else {
+        &[
+            (
+                "vendor.qti.hardware.perf@2.2-service",
+                "perf HAL service registered",
+            ),
+            ("cnss-daemon", "wlfw: QMI server connected"),
+            ("kernel", "msm_thermal: thermal core init done"),
+        ]
+    };
+    for (tag, msg) in init {
+        t += rng.range(5, 40) as i64;
+        o.put(&logcat(t, 700, 700, 'I', tag, msg))?;
+    }
+    t += 200;
+    o.put(&logcat(
+        t,
+        1000,
+        1200,
+        'I',
+        "ActivityManager",
+        &format!("Start proc {pid}:com.example.notes/u0a188 for activity"),
+    ))?;
+
+    while o.truth.bytes < target {
+        let pos = o.truth.bytes;
+        for _ in 0..rng.range(2, 5) {
+            t += rng.range(3, 40) as i64;
+            match rng.range(0, 9) {
+                0..=3 => {
+                    let l = vendor_line(rng, t, bad);
+                    o.put(&l)?;
+                }
+                4..=6 => {
+                    let ms = rng.range(6, 15);
+                    o.put(&logcat(
+                        t,
+                        pid,
+                        ui,
+                        'D',
+                        "Choreographer",
+                        &format!("frame rendered in {ms}ms"),
+                    ))?;
+                }
+                7 => {
+                    let (k, p) = (rng.range(200, 6000), rng.range(25, 70));
+                    o.put(&logcat(
+                        t,
+                        pid,
+                        pid + 6,
+                        'I',
+                        "art",
+                        &format!(
+                            "Background concurrent copying GC freed {k}KB, {p}% free, paused {}ms",
+                            rng.range(1, 25)
+                        ),
+                    ))?;
+                }
+                _ => {
+                    o.put(&logcat(
+                        t,
+                        1000,
+                        wifi,
+                        'D',
+                        "WifiClientModeImpl",
+                        &format!(
+                            "RSSI changed rssi=-{} linkSpeed={}Mbps",
+                            rng.range(45, 62),
+                            rng.range(300, 866)
+                        ),
+                    ))?;
+                }
+            }
+        }
+
+        if pos >= drop_at && !dropped {
+            // Wi-Fi drops in every run: the trigger, not the fault.
+            dropped = true;
+            t += rng.range(100, 400) as i64;
+            let l = o.put(&logcat(t, 1000, wifi, 'I', "wpa_supplicant", "wlan0: CTRL-EVENT-DISCONNECTED bssid=aa:bb:cc:00:11:22 reason=4 locally_generated=0"))?;
+            if bad {
+                o.mark_warning(l);
+            }
+            t += rng.range(5, 30) as i64;
+            o.put(&logcat(
+                t,
+                1000,
+                1500,
+                'D',
+                "ConnectivityService",
+                "NetworkAgentInfo [WIFI () - 100] lost",
+            ))?;
+            if bad {
+                // The bug: the sync client never waits for the network.
+                t += rng.range(2, 10) as i64;
+                let l = o.put(&logcat(t, pid, sync, 'E', "SyncClient", "upload failed: java.net.UnknownHostException: Unable to resolve host \"sync.example.com\": No address associated with hostname"))?;
+                o.mark_fault(l);
+                storming = true;
+            } else {
+                t += rng.range(2, 10) as i64;
+                o.put(&logcat(
+                    t,
+                    pid,
+                    sync,
+                    'I',
+                    "SyncClient",
+                    "network lost, pausing sync until a network is available",
+                ))?;
+                t += rng.range(2000, 6000) as i64;
+                o.put(&logcat(t, 1000, wifi, 'I', "wpa_supplicant", "wlan0: CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:00:11:22 completed [id=0 id_str=]"))?;
+                t += rng.range(50, 200) as i64;
+                o.put(&logcat(
+                    t,
+                    pid,
+                    sync,
+                    'I',
+                    "SyncClient",
+                    "network available, resuming sync",
+                ))?;
+            }
+            continue;
+        }
+
+        if storming {
+            for attempt in 1..=rng.range(20, 35) {
+                t += rng.range(1, 4) as i64;
+                o.put(&logcat(
+                    t,
+                    pid,
+                    sync,
+                    'I',
+                    "SyncClient",
+                    &format!("retry upload attempt={attempt} backoff=0ms"),
+                ))?;
+                t += rng.range(3, 12) as i64;
+                o.put(&logcat(t, pid, sync, 'E', "SyncClient", "upload failed: java.net.UnknownHostException: Unable to resolve host \"sync.example.com\": No address associated with hostname"))?;
+            }
+            t += 2;
+            o.put(&logcat(t, pid, ui, 'I', "Choreographer", &format!("Skipped {} frames!  The application may be doing too much work on its main thread.", rng.range(40, 160))))?;
+            continue;
+        }
+
+        // Normal sync traffic.
+        t += rng.range(300, 900) as i64;
+        o.put(&logcat(
+            t,
+            pid,
+            sync,
+            'D',
+            "SyncClient",
+            &format!(
+                "upload batch={seq} notes={} ok in {}ms",
+                rng.range(1, 12),
+                rng.range(40, 300)
+            ),
+        ))?;
+        seq += 1;
     }
     Ok(())
 }
@@ -730,6 +1064,11 @@ mod tests {
                 Scenario::EmbeddedBoot,
                 "timeout waiting for bus ready",
                 None,
+            ),
+            (
+                Scenario::CrossPlatformWifi,
+                "UnknownHostException",
+                Some("CTRL-EVENT-DISCONNECTED"),
             ),
         ];
         for (s, fault, warn) in want {
