@@ -35,6 +35,65 @@ impl HintTerms {
     pub fn is_empty(&self) -> bool {
         self.direct_ascii.is_empty() && self.direct_cjk.is_empty() && self.synonym_terms.is_empty()
     }
+
+    /// Terms of the description found in `text`: `(direct words, synonyms)`.
+    /// ASCII terms match case-insensitively and must not sit inside a longer
+    /// word (`err` does not match `stderr`); CJK terms match as substrings.
+    /// A synonym already found as a direct word is not repeated.
+    pub fn matches_in(&self, text: &str) -> (Vec<String>, Vec<&'static str>) {
+        let lower = text.to_ascii_lowercase();
+        let mut direct: Vec<String> = self
+            .direct_ascii
+            .iter()
+            .filter(|t| contains_word(&lower, t))
+            .cloned()
+            .collect();
+        // Longest CJK runs first; skip bigrams already inside a matched run.
+        let mut cjk: Vec<&String> = self.direct_cjk.iter().collect();
+        cjk.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+        let mut cjk_hits: Vec<String> = Vec::new();
+        for t in cjk {
+            if text.contains(t.as_str()) && !cjk_hits.iter().any(|h| h.contains(t.as_str())) {
+                cjk_hits.push(t.clone());
+            }
+        }
+        direct.extend(cjk_hits);
+        let syn = self
+            .synonym_terms
+            .iter()
+            .copied()
+            .filter(|t| contains_word(&lower, t) && !direct.iter().any(|d| d == t))
+            .collect();
+        (direct, syn)
+    }
+}
+
+/// `needle` (lowercase ASCII) occurs in `hay` not glued to other letters or
+/// digits on either side.
+fn contains_word(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let b = hay.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric();
+    let mut from = 0;
+    while let Some(p) = hay[from..].find(needle) {
+        let s = from + p;
+        let e = s + needle.len();
+        let left_ok = s == 0 || !word(b[s - 1]) || !word(needle.as_bytes()[0]);
+        // A plural `s` is allowed: "timeout" matches "timeouts".
+        let plural = b.get(e) == Some(&b's') && b.get(e + 1).is_none_or(|&c| !word(c));
+        let right_ok =
+            e >= b.len() || !word(b[e]) || !word(needle.as_bytes()[needle.len() - 1]) || plural;
+        if left_ok && right_ok {
+            return true;
+        }
+        from = s + 1;
+        while from < hay.len() && !hay.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    false
 }
 
 const STOP_WORDS: &[&str] = &[

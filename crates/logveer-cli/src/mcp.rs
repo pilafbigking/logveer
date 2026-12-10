@@ -7,6 +7,7 @@
 
 use crate::report::{self, Scrub};
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
+use logveer_core::clues::{self, ClueOptions, Lang};
 use logveer_core::diff_engine::DiffConfig;
 use logveer_core::domain::Domain;
 use logveer_core::hint::ProblemHint;
@@ -88,6 +89,15 @@ fn tools() -> Value {
         "default": "general",
         "description": "Where the logs come from: ranks that field's failure lines higher and its routine chatter lower. \"auto\" uses suggested_domain from the result, if any."
     });
+    let mut clues = paths_schema();
+    clues["hint"] = diff["hint"].clone();
+    clues["domain"] = diff["domain"].clone();
+    clues["budget_bytes"] = json!({"type": "integer", "default": 4096, "description": "Upper bound on the size of the Markdown text."});
+    clues["max_regions"] = json!({"type": "integer", "default": 5, "maximum": 20});
+    clues["context_lines"] = json!({"type": "integer", "default": 5, "maximum": 30, "description": "Entries of context around each region at full detail."});
+    clues["lang"] = json!({"type": "string", "enum": ["en", "zh", "ja"], "default": "en"});
+    clues["format"] = json!({"type": "string", "enum": ["markdown", "json"], "default": "markdown",
+                             "description": "markdown: a ready-to-read summary; json: the same regions as data (line ranges, lines, good-log match)."});
     let mut seg = paths_schema();
     seg["source"] =
         json!({"type": "string", "default": "bad", "description": "\"bad\" or \"good:N\"."});
@@ -104,6 +114,11 @@ fn tools() -> Value {
     lines["module"] =
         json!({"type": "string", "description": "Only entries of this tag / thread."});
     json!({"tools": [
+        {
+            "name": "get_clues",
+            "description": "Where does the failing run's log differ from good runs? Returns a few regions of the failing log (best first), each with its line range, the differing lines with context, the most similar part of a good log, slowed-down steps inside it, and why it was picked. One failure = one region, sized to a small budget (default 4 KB). Start here; then use get_lines to read more around a region.",
+            "inputSchema": {"type": "object", "properties": clues, "required": ["good_paths", "bad_path"]}
+        },
         {
             "name": "diff_logs",
             "description": "Compare a failing run's log against one or more logs from good runs, locally and offline. Returns the first divergence point, the message templates that are new, missing, much more or less frequent, or whose numbers drifted, and slowed-down steps. Use this before reading a large log line by line.",
@@ -140,7 +155,7 @@ impl Server {
                         "protocolVersion": v,
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "logveer", "version": env!("CARGO_PKG_VERSION")},
-                        "instructions": "Logveer compares a failing run's log with logs from good runs, offline. Start with diff_logs."
+                        "instructions": "Logveer compares a failing run's log with logs from good runs, offline. Start with get_clues (regions to look at); diff_logs gives the full ranked list of differences."
                     }),
                 )
             }
@@ -151,6 +166,7 @@ impl Server {
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 let r = match name {
                     "diff_logs" => self.diff_logs(&args),
+                    "get_clues" => self.get_clues(&args),
                     "find_similar_segments" => self.find_similar(&args),
                     "get_lines" => self.get_lines(&args),
                     _ => Err(format!("unknown tool {name:?}")),
@@ -158,7 +174,10 @@ impl Server {
                 match r {
                     Ok(v) => ok(
                         id,
-                        json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false}),
+                        json!({"content": [{"type": "text", "text": match v {
+                            Value::String(t) => t,
+                            other => other.to_string(),
+                        }}], "isError": false}),
                     ),
                     Err(e) => ok(
                         id,
@@ -214,24 +233,43 @@ impl Server {
         Ok(&self.cached.as_ref().unwrap().1)
     }
 
+    fn get_clues(&mut self, args: &Value) -> Result<Value, String> {
+        let (hint, fixed) = hint_and_domain(args)?;
+        let lang = match args.get("lang").and_then(Value::as_str) {
+            None => Lang::En,
+            Some(l) => Lang::from_id(l).ok_or_else(|| format!("lang: unknown {l:?}"))?,
+        };
+        let d = ClueOptions::default();
+        let opts = ClueOptions {
+            max_regions: uint(args, "max_regions", d.max_regions).clamp(1, 20),
+            budget_bytes: uint(args, "budget_bytes", d.budget_bytes).clamp(512, 65_536),
+            context_lines: uint(args, "context_lines", d.context_lines).min(30),
+            hint: hint.clone(),
+            redact: args.get("redact").and_then(Value::as_bool) != Some(false),
+            lang,
+            ..d
+        };
+        let json_out = args.get("format").and_then(Value::as_str) == Some("json");
+        let a = self.analysis(args)?;
+        let domain =
+            fixed.unwrap_or_else(|| a.suggest_domain().map_or(Domain::General, |(d, _)| d));
+        let cfg = DiffConfig {
+            hint,
+            domain,
+            ..DiffConfig::default()
+        };
+        let s = a.diff(&cfg);
+        let pack = clues::build(a, &s, &opts).map_err(|e| e.to_string())?;
+        if json_out {
+            serde_json::to_value(&pack).map_err(|e| e.to_string())
+        } else {
+            Ok(Value::String(pack.markdown))
+        }
+    }
+
     fn diff_logs(&mut self, args: &Value) -> Result<Value, String> {
         let top = uint(args, "top", 20).min(200);
-        let hint: Option<ProblemHint> = match args.get("hint") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("hint: {e}"))?),
-        };
-        let domain_arg = args
-            .get("domain")
-            .and_then(Value::as_str)
-            .unwrap_or("general");
-        let fixed = if domain_arg.eq_ignore_ascii_case("auto") {
-            None
-        } else {
-            Some(
-                Domain::from_id(domain_arg)
-                    .ok_or_else(|| format!("domain: unknown {domain_arg:?}"))?,
-            )
-        };
+        let (hint, fixed) = hint_and_domain(args)?;
         let mut sc = scrub(args)?;
         let a = self.analysis(args)?;
         let domain =
@@ -282,6 +320,24 @@ impl Server {
             .map_err(|e| e.to_string())?;
         Ok(report::lines_report(&items, &mut sc))
     }
+}
+
+/// `hint` and `domain` arguments (`None` domain = "auto").
+fn hint_and_domain(args: &Value) -> Result<(Option<ProblemHint>, Option<Domain>), String> {
+    let hint: Option<ProblemHint> = match args.get("hint") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("hint: {e}"))?),
+    };
+    let domain_arg = args
+        .get("domain")
+        .and_then(Value::as_str)
+        .unwrap_or("general");
+    let fixed = if domain_arg.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(Domain::from_id(domain_arg).ok_or_else(|| format!("domain: unknown {domain_arg:?}"))?)
+    };
+    Ok((hint, fixed))
 }
 
 fn uint(args: &Value, k: &str, default: usize) -> usize {
