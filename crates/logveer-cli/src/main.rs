@@ -305,6 +305,55 @@ fn add_all_bad_lines(an: &Analysis, v: &mut serde_json::Value) {
     }
 }
 
+/// One line on comparability; reasons and skipped files when it matters.
+fn print_comparability(c: &logveer_core::analysis::ComparabilityReport) {
+    use logveer_core::analysis::{CompareMode, Verdict};
+    let verdict = match c.verdict {
+        Verdict::Comparable => "comparable",
+        Verdict::Partial => "partially comparable",
+        Verdict::NotComparable => "NOT comparable",
+    };
+    let mode = match c.mode {
+        CompareMode::Pairwise => "whole-file diff",
+        CompareMode::PerStream => "per-stream diff",
+        CompareMode::SingleFile => {
+            "SINGLE-FILE mode: the bad log ranked on its own, not a comparison"
+        }
+    };
+    println!("  inputs: {verdict} ({mode})");
+    if c.verdict != Verdict::Comparable || c.mode == CompareMode::PerStream {
+        for r in &c.reasons {
+            println!("    - {}", r.text);
+        }
+    }
+    for st in c.streams.iter().take(12) {
+        let good: Vec<&str> = st
+            .good_members
+            .iter()
+            .map(|g| g.rel_path.as_str())
+            .collect();
+        let v = st
+            .verdict
+            .map_or("unpaired".to_owned(), |v| format!("{v:?}").to_lowercase());
+        println!(
+            "    stream [{v}] {} <-> {} ({} items)",
+            st.bad_members.join(", "),
+            if good.is_empty() {
+                "-".to_owned()
+            } else {
+                good.join(", ")
+            },
+            st.items
+        );
+    }
+    if !c.skipped.is_empty() {
+        println!("  skipped (not logs): {}", c.skipped.len());
+        for s in c.skipped.iter().take(8) {
+            println!("    - {}:{} ({})", s.side, s.rel_path, s.reason);
+        }
+    }
+}
+
 fn print_json(v: &serde_json::Value) -> Result<(), String> {
     println!(
         "{}",
@@ -543,11 +592,12 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
     let mut cfg = diff_config(&a)?;
     let an = open(&a)?;
     resolve_auto_domain(&a, &an, &mut cfg);
-    let s = an.diff(&cfg);
+    let (s, comp) = an.diff_with_report(&cfg);
     let mut sc = Scrub(None);
     if a.flag("--json") {
         let mut v = report::diff_report(&an, &s, top, &mut sc);
         v["domain"] = serde_json::json!(cfg.domain.id());
+        v["comparability"] = report::comparability_json(&comp, &mut sc);
         if a.flag("--all-lines") {
             add_all_bad_lines(&an, &mut v);
         }
@@ -565,6 +615,7 @@ fn cmd_diff(args: &[String]) -> Result<(), String> {
     if let Some(app) = an.guessed_app() {
         println!("  --app auto: {app}");
     }
+    print_comparability(&comp);
     if cfg.domain != Domain::General {
         println!("  domain: {}", cfg.domain.id());
     } else if let Some((d, n)) = an.suggest_domain() {

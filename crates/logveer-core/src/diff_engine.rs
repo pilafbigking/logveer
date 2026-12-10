@@ -149,6 +149,49 @@ pub fn diff_ranges(
     }
 }
 
+/// Like [`diff`], restricted to one entry range per good file and one in
+/// the bad file (e.g. one logical stream of a bundle), without copying the
+/// index. Ranges are clamped; `(0, 0)` leaves a good file out of the
+/// stream. Entry indices in the result are file-level, like [`diff`]'s.
+/// Numeric drift uses the file-level slot statistics.
+pub fn diff_in_ranges(
+    good: &[IndexedLogFile],
+    good_ranges: &[EntryRange],
+    bad: &IndexedLogFile,
+    bad_range: EntryRange,
+    drain: &Drain,
+    config: &DiffConfig,
+) -> DiffSummary {
+    let goods: Vec<(usize, &IndexedLogFile, EntryRange)> = good
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let r = good_ranges.get(i).copied().unwrap_or((0, 0));
+            (i, f, clamp(r, f))
+        })
+        .collect();
+    let r = analyze(
+        &goods,
+        bad,
+        clamp(bad_range, bad),
+        Some(good.len()),
+        drain,
+        config,
+    );
+    DiffSummary {
+        good_metas: good.iter().map(|f| f.meta.clone()).collect(),
+        bad_meta: bad.meta.clone(),
+        elapsed_ms: 0,
+        total_templates: drain.template_count(),
+        first_divergence_bad_entry: r.first_divergence,
+        items: r.items,
+        timing_anomalies: r.timing,
+        order_anomalies: r.order,
+        hint_focus_bad_entry: r.hint_focus,
+        member_pairs: Vec::new(),
+    }
+}
+
 fn clamp((s, e): EntryRange, f: &IndexedLogFile) -> EntryRange {
     let n = f.entry_templates.len();
     let e = e.min(n);

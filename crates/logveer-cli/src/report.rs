@@ -253,3 +253,38 @@ pub fn lines_report(items: &[RawLineItem], sc: &mut Scrub) -> Value {
 fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
+
+/// The comparability report as JSON; member paths and reason texts pass
+/// through the redactor (paths can carry user names, hosts, ids).
+pub fn comparability_json(
+    r: &logveer_core::analysis::ComparabilityReport,
+    sc: &mut Scrub,
+) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+    fn walk(v: &mut Value, sc: &mut Scrub) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    match (k.as_str(), &*x) {
+                        ("rel_path" | "text" | "detail", Value::String(s)) => {
+                            *x = Value::String(sc.s(s));
+                        }
+                        _ => walk(x, sc),
+                    }
+                }
+            }
+            Value::Array(a) => {
+                for x in a {
+                    if let Value::String(s) = x {
+                        *x = Value::String(sc.s(s));
+                    } else {
+                        walk(x, sc);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&mut v, sc);
+    v
+}
