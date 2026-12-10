@@ -790,13 +790,9 @@ pub fn stream_key(normalized: &str) -> String {
     }
 }
 
-/// Members of one stream (same [`stream_key`]) sort next to each other, so
-/// each stream is one contiguous range of the merged index.
-fn member_sort_key(rel_path: &str) -> (String, String, Reverse<u32>, String) {
-    let n = normalize_member_name(rel_path);
+fn member_sort_key(rel_path: &str) -> (String, Reverse<u32>, String) {
     (
-        stream_key(&n),
-        n,
+        normalize_member_name(rel_path),
         Reverse(rotation_number(rel_path)),
         rel_path.to_owned(),
     )

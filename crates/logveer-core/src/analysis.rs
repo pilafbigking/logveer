@@ -529,24 +529,45 @@ impl Analysis {
         let t = Instant::now();
         let plan = self.plan();
         let mut report = plan.report.clone();
-        let mut s = match (&plan.streams, report.mode) {
-            (Some(streams), _) => compare::diff_streams(
-                self.good(),
-                self.bad(),
-                &self.drain,
-                cfg,
-                streams,
-                &mut report,
-            ),
-            (None, CompareMode::SingleFile) => {
-                compare::diff_single_file(self.good(), self.bad(), &self.drain, cfg)
+        let mut s = if report.mode == CompareMode::SingleFile {
+            compare::diff_single_file(self.good(), self.bad(), &self.drain, cfg)
+        } else {
+            // Bundles are ranked as a whole: bundle-wide context (chip
+            // platform, CI boilerplate, first divergence) is lost when each
+            // stream is ranked alone (region eval: xplatform no-hint
+            // synthetic 87.5% whole vs 70.8% per stream). The stream pairing
+            // stays in the report; `diff_per_stream` ranks per stream.
+            if report.mode == CompareMode::PerStream {
+                report.mode = CompareMode::Pairwise;
             }
-            (None, _) => {
-                let mut s = diff_engine::diff(self.good(), self.bad(), &self.drain, cfg);
-                s.member_pairs = bundle::pair_members(self.good(), self.bad());
-                s
-            }
+            let mut s = diff_engine::diff(self.good(), self.bad(), &self.drain, cfg);
+            s.member_pairs = bundle::pair_members(self.good(), self.bad());
+            s
         };
+        s.elapsed_ms = self.index_ms + t.elapsed().as_millis() as u64;
+        (s, report)
+    }
+
+    /// Experimental: diff each paired logical stream of a bundle on its own
+    /// and merge the results (unpaired bad-side streams ranked single-file
+    /// and labelled). Falls back to [`Analysis::diff_with_report`] when the
+    /// inputs are not bundles with several streams. Line numbers keep the
+    /// member order of the merged index.
+    pub fn diff_per_stream(&self, cfg: &DiffConfig) -> (DiffSummary, ComparabilityReport) {
+        let t = Instant::now();
+        let plan = self.plan();
+        let Some(streams) = &plan.streams else {
+            return self.diff_with_report(cfg);
+        };
+        let mut report = plan.report.clone();
+        let mut s = compare::diff_streams(
+            self.good(),
+            self.bad(),
+            &self.drain,
+            cfg,
+            streams,
+            &mut report,
+        );
         s.elapsed_ms = self.index_ms + t.elapsed().as_millis() as u64;
         (s, report)
     }

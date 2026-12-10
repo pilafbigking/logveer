@@ -214,7 +214,7 @@ fn qualcomm_vs_mediatek_trees_pair_by_stream_and_find_the_fault() {
         bad.log_files
     );
     let an = open(&good.root, &bad.root);
-    let (s, rep) = an.diff_with_report(&DiffConfig::default());
+    let (s, rep) = an.diff_per_stream(&DiffConfig::default());
     assert_eq!(rep.mode, CompareMode::PerStream, "{rep:#?}");
     assert_ne!(rep.verdict, Verdict::NotComparable);
 
@@ -297,6 +297,23 @@ fn qualcomm_vs_mediatek_trees_pair_by_stream_and_find_the_fault() {
         assert!(!t.contains("MtkPowerHal") && !t.contains("AEE_AED"), "{t}");
     }
     assert!(!s.member_pairs.is_empty());
+
+    // Default: the bundle is ranked as a whole, the stream pairing is
+    // still reported, and the faults are still near the top.
+    let (w, wrep) = an.diff_with_report(&DiffConfig::default());
+    assert_eq!(wrep.mode, CompareMode::Pairwise);
+    assert_eq!(wrep.streams.len(), rep.streams.len());
+    assert_eq!(wrep.skipped.len(), rep.skipped.len());
+    let wrank = |needle: &str| {
+        w.items.iter().position(|it| {
+            it.template
+                .first_bad_entry
+                .and_then(|e| read_entry_text(an.bad(), e).ok())
+                .is_some_and(|t| t.contains(needle))
+        })
+    };
+    assert!(wrank(FAULT_MAIN).expect("ETIMEDOUT reported") < 5);
+    assert!(wrank(FAULT_CRASH).expect("crash reported") < 10);
 }
 
 /// Generate a large pair for manual measurement:
@@ -358,4 +375,102 @@ fn diff_in_ranges_over_full_ranges_equals_diff() {
         serde_json::to_string(&full).unwrap(),
         serde_json::to_string(&ranged).unwrap()
     );
+}
+
+fn zip_bytes(members: &[(&str, String)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in members {
+        w.start_file(*name, opts).unwrap();
+        w.write_all(data.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn ci_lines(job: &str, n: usize, fail: bool) -> String {
+    let mut s: String = (0..n)
+        .map(|i| {
+            format!(
+                "2026-12-10T12:{:02}:{:02}.1234567Z [{job}] compiling unit {} of {n}\n",
+                (i / 60) % 60,
+                i % 60,
+                i % 9
+            )
+        })
+        .collect();
+    if fail {
+        s.push_str("2026-12-10T12:59:58.1234567Z error: linker `cc` not found\n");
+        s.push_str("2026-12-10T12:59:59.1234567Z ##[error]Process completed with exit code 1.\n");
+    }
+    s
+}
+
+/// Per-stream mode must not reorder bundle members: reported line numbers
+/// are those of the archive's member order, which users and old reports see.
+/// Here the `build` stream (`1_build`, `3_build`) is split by `2_test`.
+#[test]
+fn per_stream_mode_keeps_member_order_line_numbers() {
+    let d = tempfile::tempdir().unwrap();
+    let mk = |fail: bool| {
+        vec![
+            ("1_build.txt", ci_lines("build", 120, false)),
+            ("2_test.txt", ci_lines("test", 90, false)),
+            ("3_build.txt", ci_lines("build", 110, fail)),
+        ]
+    };
+    let (good_m, bad_m) = (mk(false), mk(true));
+    let good = d.path().join("good.zip");
+    let bad = d.path().join("bad.zip");
+    std::fs::write(&good, zip_bytes(&good_m)).unwrap();
+    std::fs::write(&bad, zip_bytes(&bad_m)).unwrap();
+    let an = open(&good, &bad);
+    let (s, rep) = an.diff_per_stream(&DiffConfig::default());
+    assert_eq!(rep.mode, CompareMode::PerStream);
+    let order: Vec<&str> = an
+        .bad()
+        .meta
+        .members
+        .iter()
+        .map(|m| m.rel_path.as_str())
+        .collect();
+    assert_eq!(order, ["1_build.txt", "2_test.txt", "3_build.txt"]);
+
+    // The line at a reported number, read straight from the member contents.
+    let text_at =
+        |f: &logveer_core::models::IndexedLogFile, src: &[(&str, String)], line: usize| {
+            let (m, local) = f.meta.member_for_line(line).unwrap();
+            let body = &src.iter().find(|(n, _)| *n == m.rel_path).unwrap().1;
+            body.lines().nth(local - 1).unwrap().to_owned()
+        };
+    assert!(!s.items.is_empty());
+    let mut saw_error = false;
+    for it in &s.items {
+        if let Some(e) = it.template.first_bad_entry {
+            let line = an.bad().line_no(e);
+            let want = text_at(an.bad(), &bad_m, line);
+            assert_eq!(read_entry_text(an.bad(), e).unwrap().trim_end(), want);
+            saw_error |= want.contains("exit code 1");
+        }
+        if let Some((f, e)) = it.template.first_good_entry {
+            let g = &an.good()[f];
+            let want = text_at(g, &good_m, g.line_no(e));
+            assert_eq!(read_entry_text(g, e).unwrap().trim_end(), want);
+        }
+    }
+    assert!(saw_error, "the failure line is reported");
+    // The error sits in the third member, after both earlier members.
+    let err = s
+        .items
+        .iter()
+        .find_map(|it| {
+            let e = it.template.first_bad_entry?;
+            read_entry_text(an.bad(), e)
+                .unwrap()
+                .contains("exit code 1")
+                .then(|| an.bad().line_no(e))
+        })
+        .unwrap();
+    assert_eq!(err, 120 + 90 + 112);
 }
