@@ -6,6 +6,7 @@ mod mcp;
 mod report;
 
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
+use logveer_core::clues::{self, ClueOptions, Lang};
 use logveer_core::diff_engine::DiffConfig;
 use logveer_core::domain::Domain;
 use logveer_core::hint::ProblemHint;
@@ -22,6 +23,7 @@ logveer — compare a bad log against good baselines
 
 USAGE:
   logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--hint TEXT] [--hint-time TIME] [--hint-window SECS] [--domain D] [--json [--all-lines]]
+  logveer clues --good <FILE>... --bad <FILE> [--hint TEXT] [--time TIME] [--budget BYTES] [--regions N] [--context N] [--lang en|zh|ja] [--no-redact] [--json] [--out FILE]
   logveer export --good <FILE>... --bad <FILE> (--html <OUT> | --md <OUT> | --txt <OUT>) [--top N] [--mute ID,..] [--no-redact]
   logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
@@ -49,6 +51,12 @@ Each may repeat or take a comma list; an entry is kept when it matches any.
 Use it on whole-device logs (full adb logcat): background noise from other
 apps otherwise dominates the result.
 
+clues: a few regions of the bad log where it differs, with the lines around
+  them and the most similar part of a good log, as a Markdown prompt to paste
+  into an AI chat (default 5 regions, at most 4096 bytes, redacted). --json
+  gives the same as structured data (region line ranges for scripts).
+  --time is the approximate time of the problem (\"14:03\", \"+90s\").
+
 --progress (diff, export, segments, lines): print to stderr when the files'
 lines are readable and how far the analysis is.
 
@@ -59,6 +67,7 @@ fn main() -> ExitCode {
     let res = match args.first().map(String::as_str) {
         Some("diff") => cmd_diff(&args[1..]),
         Some("export") => cmd_export(&args[1..]),
+        Some("clues") => cmd_clues(&args[1..]),
         Some("segments") => cmd_segments(&args[1..]),
         Some("lines") => cmd_lines(&args[1..]),
         Some("view") => cmd_view(&args[1..]),
@@ -318,7 +327,10 @@ fn diff_config(a: &Args) -> Result<DiffConfig, String> {
             .collect::<Result<_, _>>()?;
     }
     let desc = a.one("--hint").unwrap_or_default();
-    let approx_time = a.one("--hint-time").unwrap_or_default();
+    let approx_time = a
+        .one("--hint-time")
+        .or_else(|| a.one("--time"))
+        .unwrap_or_default();
     let time_window_secs = a
         .one("--hint-window")
         .map(|v| {
@@ -476,6 +488,52 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
             ", NOT redacted"
         }
     );
+    Ok(())
+}
+
+/// Clue pack for an AI prompt: Markdown, or `--json`.
+fn cmd_clues(args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let mut cfg = diff_config(&a)?;
+    let lang = match a.one("--lang") {
+        None => Lang::En,
+        Some(l) => Lang::from_id(&l).ok_or(format!("--lang: unknown {l:?}; en, zh or ja"))?,
+    };
+    let defaults = ClueOptions::default();
+    let opts = ClueOptions {
+        max_regions: a.num("--regions", defaults.max_regions)?.max(1),
+        budget_bytes: a.num("--budget", defaults.budget_bytes)?,
+        context_lines: a.num("--context", defaults.context_lines)?,
+        hint: cfg.hint.clone(),
+        redact: !a.flag("--no-redact"),
+        lang,
+        ..defaults
+    };
+    let an = open(&a)?;
+    resolve_auto_domain(&a, &an, &mut cfg);
+    let s = an.diff(&cfg);
+    let pack = clues::build(&an, &s, &opts).map_err(|e| e.to_string())?;
+    let body = if a.flag("--json") {
+        serde_json::to_string_pretty(&pack).map_err(|e| e.to_string())? + "\n"
+    } else {
+        pack.markdown.clone()
+    };
+    match a.one("--out") {
+        Some(out) => {
+            std::fs::write(&out, &body).map_err(|e| format!("{out}: {e}"))?;
+            eprintln!(
+                "wrote {out}: {} region(s), {} bytes of Markdown{}",
+                pack.regions.len(),
+                pack.markdown_bytes,
+                if pack.redacted {
+                    ", redacted"
+                } else {
+                    ", NOT redacted"
+                }
+            );
+        }
+        None => print!("{body}"),
+    }
     Ok(())
 }
 

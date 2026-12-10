@@ -61,6 +61,53 @@ fn diff_json_finds_injected_error() {
     );
 }
 
+/// Some region of a clue pack shows raw line `line`.
+fn region_shows(pack: &Value, line: u64) -> bool {
+    pack["regions"].as_array().unwrap().iter().any(|r| {
+        r["shown_ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x[0].as_u64().unwrap() <= line && line <= x[1].as_u64().unwrap())
+    })
+}
+
+#[test]
+fn clues_markdown_and_json() {
+    let (d, truth) = sample();
+    let run = |extra: &[&str]| {
+        let mut a = vec![
+            "clues".to_owned(),
+            "--good".into(),
+            p(&d, "good0.log"),
+            "--good".into(),
+            p(&d, "good1.log"),
+            "--bad".into(),
+            p(&d, "bad.log"),
+        ];
+        a.extend(extra.iter().map(|s| s.to_string()));
+        let out = Command::new(BIN).args(&a).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let md = run(&["--lang", "zh", "--hint", "handshake failed after login"]);
+    assert!(
+        md.contains("Logveer 线索") && md.contains("问题描述"),
+        "{md}"
+    );
+    assert!(md.len() <= 4096);
+    let v: Value =
+        serde_json::from_str(&run(&["--json", "--budget", "2500", "--regions", "3"])).unwrap();
+    assert!(v["markdown_bytes"].as_u64().unwrap() <= 2500);
+    assert!(v["regions"].as_array().unwrap().len() <= 3);
+    let line = truth["bad.log"]["error_line"].as_u64().unwrap();
+    assert!(region_shows(&v, line), "{v}");
+}
+
 #[test]
 fn diff_text_and_mute() {
     let (d, _) = sample();
@@ -202,7 +249,15 @@ fn mcp_end_to_end() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["diff_logs", "find_similar_segments", "get_lines"]);
+    assert_eq!(
+        names,
+        [
+            "get_clues",
+            "diff_logs",
+            "find_similar_segments",
+            "get_lines"
+        ]
+    );
 
     let base = json!({"good_paths": [p(&d, "good0.log"), p(&d, "good1.log")], "bad_path": p(&d, "bad.log")});
     let (err, text) = m.tool("diff_logs", base.clone());
@@ -210,6 +265,20 @@ fn mcp_end_to_end() {
     let v: Value = serde_json::from_str(&text).unwrap();
     let line = v["first_divergence"]["line"].as_u64().unwrap();
     assert_eq!(json!(line), truth["bad.log"]["error_line"]);
+
+    // Clues: the injected error is shown in a region, within the budget.
+    let (err, md) = m.tool("get_clues", base.clone());
+    assert!(!err, "{md}");
+    assert!(md.starts_with("# Logveer clues"), "{md}");
+    assert!(md.len() <= 4096);
+    let mut a = base.clone();
+    a["format"] = json!("json");
+    a["budget_bytes"] = json!(3000);
+    let (err, text) = m.tool("get_clues", a);
+    assert!(!err, "{text}");
+    let pack: Value = serde_json::from_str(&text).unwrap();
+    assert!(pack["markdown_bytes"].as_u64().unwrap() <= 3000);
+    assert!(region_shows(&pack, line), "{text}");
 
     let mut a = base.clone();
     a["start_line"] = json!(line - 40);
@@ -252,6 +321,11 @@ fn mcp_redacts_by_default() {
         "{text}"
     );
     assert!(text.contains("<EMAIL_1>"), "{text}");
+    let (_, text) = m.tool("get_clues", args.clone());
+    assert!(
+        !text.contains("carol@example.com") && !text.contains("203.0.113.7"),
+        "{text}"
+    );
     let mut a = args;
     a["redact"] = json!(false);
     let (_, text) = m.tool("diff_logs", a);

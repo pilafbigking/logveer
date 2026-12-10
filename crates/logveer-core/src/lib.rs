@@ -8,6 +8,7 @@
 pub mod activation;
 pub mod analysis;
 pub mod bundle;
+pub mod clues;
 pub mod decoder;
 pub mod diff_engine;
 pub mod domain;
