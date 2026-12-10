@@ -534,12 +534,26 @@ fn analyze(
     // Second pass over the leading candidates only (it reads raw entry text):
     // weight by the record's own log level and demote content-free lines
     // (separators, bare section headers). Tuned on hand-labelled large logs.
+    // Also: a run usually stops at its failure, so terminal failures (assertion,
+    // segfault, fatal exception, build step error) and error lines in the last
+    // tenth of the bad range move up.
+    let (bad_s, bad_e) = bad_range;
+    let tail_from = bad_e.saturating_sub((bad_e.saturating_sub(bad_s)) / 10);
     for it in items.iter_mut().take(LEVEL_PASS_ITEMS) {
         let mut f = 1.0;
         if let Some(e) = it.template.first_bad_entry
             && let Ok(txt) = indexer::read_entry_text(bad_file, e)
         {
-            f *= level_weight(record_level(txt.lines().next().unwrap_or("")));
+            let first = txt.lines().next().unwrap_or("");
+            f *= level_weight(record_level(first));
+            let low = first.to_ascii_lowercase();
+            let terminal = looks_like_terminal_failure(&low);
+            if terminal {
+                f *= TERMINAL_MUL;
+            }
+            if e >= tail_from && (terminal || looks_like_error(&low)) {
+                f *= TAIL_ERROR_MUL;
+            }
         }
         if looks_content_free(&it.template.pattern) {
             f *= 0.4;
@@ -840,6 +854,49 @@ fn order_anomalies(
 
 /// How many top-ranked items get the level / content-free second pass.
 const LEVEL_PASS_ITEMS: usize = 500;
+const TERMINAL_MUL: f32 = 1.5;
+const TAIL_ERROR_MUL: f32 = 1.5;
+
+/// Lines that end a run: failed assertions, fatal signals, uncaught
+/// exceptions, a build step's final error. Narrower than
+/// `looks_like_code_crash` (no bare "exception" / "fatal"), so headers such as
+/// `Exception :` or thread names like `Crashlytics Exception Handler` miss.
+/// `low` is the record's first line, lower-cased.
+fn looks_like_terminal_failure(low: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "segmentation fault",
+        "core dumped",
+        "crashed by signal",
+        "fatal exception",
+        "access violation",
+        "terminated due to fatal",
+        "exception type:",
+        "returned 1 exit status",
+        "panic:",
+        "traceback (most recent",
+        "uncaught exception",
+        "unhandled exception",
+        "stacktrace has been written",
+        "stack trace has been written",
+        "error in build",
+        "sigsegv",
+        "sigabrt",
+    ];
+    if MARKERS.iter().any(|m| low.contains(m)) {
+        return true;
+    }
+    let after = |w: &str, then: &str| {
+        low.find(w)
+            .is_some_and(|i| low[i + w.len()..].contains(then))
+    };
+    after("assertion", "failed")
+        || (after("fatal", "error") && !low.contains("non-fatal"))
+        || ["signal 11", "signal: 11"].iter().any(|m| {
+            low.match_indices(m)
+                .any(|(i, _)| !low[i + m.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        })
+        || low.trim_start().starts_with("fatal:")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordLevel {
@@ -1225,6 +1282,29 @@ mod tests {
     use crate::testutil::mock_file;
 
     type E<'a> = (Option<i64>, Option<&'a str>, &'a str);
+
+    #[test]
+    fn terminal_failure_markers() {
+        for yes in [
+            "assertion ((action) != rrc_reestablish_complete) failed!",
+            "segmentation fault (core dumped)",
+            "1:s 28 feb 03:47:31.574 # redis 8.4.0 crashed by signal: 11, si_code: 1",
+            "11-24 11:57:43.121 27510 31141 e androidruntime: fatal exception: main",
+            "collect2: error: ld returned 1 exit status",
+            "fatal: not a git repository",
+        ] {
+            assert!(looks_like_terminal_failure(yes), "{yes}");
+        }
+        for no in [
+            "exception             :",
+            "\"crashlytics exception handler1\" tid=24 waiting",
+            "assertion count: 3",
+            "non-fatal error while parsing",
+            "rsrp signal 110 dbm",
+        ] {
+            assert!(!looks_like_terminal_failure(no), "{no}");
+        }
+    }
 
     #[test]
     fn record_level_reads_common_formats() {
