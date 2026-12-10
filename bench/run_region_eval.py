@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Clue-region coverage within a budget: does a small clue pack contain the fault?
+
+Product goal (2026-12-10): Logveer does not have to name the root cause; it
+hands an engineer a few short regions of the bad log ("clues") to paste into
+an AI prompt. So the metric is: within K regions and B bytes, is some fault
+line inside a region or within +-N lines of one?
+
+Regions come from either
+  * `logveer diff --json` (default): each ranked item -> its first bad line
+    +-CTX lines (items without a bad line, e.g. Vanished, are skipped), or
+  * `logveer clues --json` (`--source clues`, format not final): read by
+    `regions_from_clues`, a list of regions with bad-log start/end lines.
+Regions are taken in rank order; overlapping ones are merged (a region that
+adds no new line is not counted); a region that does not fit the remaining
+byte budget is trimmed to the lines nearest its anchor. Each line costs its
+length + 1, capped at 512 bytes (a clue pack truncates long lines).
+
+Datasets (each skipped when its data is missing):
+  cidiff     CiDiff 100 hand-labelled pairs (labelled failure lines).
+  human      human root-cause labels (bench/results/human-labels-large-dev*):
+             accepted template hashes mapped back to every line of those
+             templates in the bad log.
+  issues     issue pairs from the corpus with comparability labels
+             (bench/results/comparability-labels-2026-12-10.json): hand-set
+             fault lines where the reviewer could judge, reported per hand
+             label; `issues_auto`: a weak automatic truth (bad lines naming an
+             identifier from the resolution discussion) over all pairs, per
+             heuristic label.
+  xplatform  cross-platform Android directory pairs
+             (bench/results/xplatform-labels-2026-12-10.json; synthetic ones
+             are generated on demand by bench/gen_xplatform.py). Run with the
+             user's one-line description as --hint, and again without
+             (`xplatform_nohint`).
+
+    python3 -I bench/run_region_eval.py --out bench/results/region-eval-<date>.json
+"""
+
+import argparse
+import bisect
+import collections
+import concurrent.futures
+import csv
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BENCH = os.path.join(ROOT, "bench")
+BIN = os.path.join(ROOT, "target", "release", "logveer")
+DATA = os.path.join(os.path.dirname(ROOT), "logfork-data")
+if not os.path.isdir(DATA):  # worktree: .claude/worktrees/<name>
+    DATA = os.path.normpath(os.path.join(ROOT, "..", "..", "..", "..", "logfork-data"))
+ISSUE_ROOT = "/Volumes/Expansion/log/issue-benchmarks"
+HUMAN = [os.path.join(BENCH, "results", f"human-labels-large-dev{s}-2026-12-10.json") for s in ("", "-2", "-3")]
+COMPAR = os.path.join(BENCH, "results", "comparability-labels-2026-12-10.json")
+XPLAT = os.path.join(BENCH, "results", "xplatform-labels-2026-12-10.json")
+
+CTX = 5
+LINE_CAP = 512
+KS, BS, NS = (3, 5, 10), (2048, 4096, 8192), (0, 5, 20)
+K0, B0 = 5, 4096
+TIMEOUT = 600
+
+
+# ---------------------------------------------------------------- regions
+
+def regions_from_diff(v, ctx=CTX):
+    """[(start, end, anchor)] 1-based inclusive bad-log lines, rank order."""
+    out = []
+    for it in v.get("items") or []:
+        a = it.get("first_bad_line")
+        if a:
+            out.append((max(1, a - ctx), a + ctx, a))
+    return out
+
+
+def regions_from_clues(v):
+    """Adapter for `logveer clues --json` (format not final). Accepts a list
+    under `regions` / `clues` / `items`; each region gives its bad-log lines as
+    start/end, bad_start/bad_end, {bad: {start, end}}, lines: [s, e] or line."""
+    seq = v if isinstance(v, list) else next((v[k] for k in ("regions", "clues", "items") if isinstance(v.get(k), list)), [])
+    out = []
+    for r in seq:
+        src = r.get("bad") if isinstance(r.get("bad"), dict) else r
+        s = src.get("start") or src.get("bad_start") or src.get("start_line")
+        e = src.get("end") or src.get("bad_end") or src.get("end_line")
+        if s is None and isinstance(src.get("lines"), list) and src["lines"]:
+            s, e = src["lines"][0], src["lines"][-1]
+        if s is None:
+            s = e = src.get("line") or src.get("first_bad_line")
+        if s is None:
+            continue
+        e = e or s
+        a = src.get("anchor") or s
+        out.append((int(s), int(e), int(a)))
+    return out
+
+
+# ---------------------------------------------------------------- logveer
+
+def run_json(args, timeout=TIMEOUT):
+    try:
+        p = subprocess.run([BIN] + args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    if p.returncode != 0:
+        tail = (p.stderr or p.stdout).strip().splitlines()
+        return None, (tail[-1][:200] if tail else f"rc={p.returncode}")
+    try:
+        return json.loads(p.stdout), None
+    except json.JSONDecodeError:
+        return None, "bad json"
+
+
+VIEW_LINE = re.compile(r"^\s*(\d+)  (.*)$")
+
+
+def view(path, start, count):
+    """{line_no: text} via `logveer view` (same numbering as diff, archives too)."""
+    p = subprocess.run([BIN, "view", path, "--from", str(start), "--limit", str(count)],
+                       capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
+    out = {}
+    for ln in p.stdout.splitlines():  # the header goes to stderr
+        m = VIEW_LINE.match(ln)
+        if m:
+            out[int(m.group(1))] = m.group(2)
+    return out
+
+
+def analyse(good, bad, source, extra=()):
+    goods = good if isinstance(good, list) else [good]
+    cmd = ["clues" if source == "clues" else "diff", "--json", "--top", "50", *extra]
+    for g in goods:
+        cmd += ["--good", g]
+    cmd += ["--bad", bad]
+    v, err = run_json(cmd)
+    if err:
+        return None, err
+    return (regions_from_clues(v) if source == "clues" else regions_from_diff(v)), None
+
+
+def line_costs(bad, regions, kmax=max(KS)):
+    """Byte cost of every line the first regions could use."""
+    cost, need = {}, []
+    for s, e, _ in regions[: kmax * 3]:
+        need.append((s, e))
+    need.sort()
+    merged = []
+    for s, e in need:
+        if merged and s <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    for s, e in merged:
+        for n, t in view(bad, s, e - s + 1).items():
+            cost[n] = min(LINE_CAP, len(t.encode()) + 1)
+    return cost
+
+
+# ---------------------------------------------------------------- scoring
+
+def select(regions, cost, K, B):
+    """Lines chosen within K regions / B bytes, and the bytes used."""
+    chosen, used, k = set(), 0, 0
+    for s, e, a in regions:
+        if k >= K or used >= B:
+            break
+        new = [n for n in range(s, e + 1) if n in cost and n not in chosen]
+        if not new:
+            continue
+        new.sort(key=lambda n: (abs(n - a), n))
+        add = []
+        for n in new:
+            if used + cost[n] > B:
+                break
+            add.append(n)
+            used += cost[n]
+        if not add:
+            break
+        chosen.update(add)
+        k += 1
+    return sorted(chosen), used
+
+
+def covered(lines, truth, N):
+    for t in truth:
+        i = bisect.bisect_left(lines, t - N)
+        if i < len(lines) and lines[i] <= t + N:
+            return True
+    return False
+
+
+def score_case(regions, cost, truth):
+    res = {}
+    combos = {(K0, b) for b in BS} | {(k, B0) for k in KS}
+    for K, B in combos:
+        lines, used = select(regions, cost, K, B)
+        res[f"K{K}_B{B}"] = {"bytes": used, **{f"N{N}": covered(lines, truth, N) for N in NS}}
+    return res
+
+
+def summarize(rows):
+    rows = [r for r in rows if "score" in r]
+    if not rows:
+        return {"cases": 0}
+    out = {"cases": len(rows)}
+    for key in rows[0]["score"]:
+        out[key] = {f"N{N}": round(100 * sum(r["score"][key][f"N{N}"] for r in rows) / len(rows), 1) for N in NS}
+        out[key]["median_bytes"] = statistics.median(r["score"][key]["bytes"] for r in rows)
+    return out
+
+
+def table(name, s):
+    if not s.get("cases"):
+        return f"{name}: no cases"
+    lines = [f"{name}  (n={s['cases']})", f"  {'budget':14} {'N=0':>6} {'N=5':>6} {'N=20':>6} {'med bytes':>10}"]
+    order = [f"K{k}_B{B0}" for k in KS] + [f"K{K0}_B{b}" for b in BS if b != B0]
+    for key in order:
+        x = s[key]
+        lines.append(f"  {key:14} {x['N0']:6.1f} {x['N5']:6.1f} {x['N20']:6.1f} {x['median_bytes']:10.0f}")
+    return "\n".join(lines)
+
+
+def evaluate(case, source):
+    """case: key, good (path or list), bad, truth (set of bad lines), extra args."""
+    row = {k: case[k] for k in case if k in ("key", "group", "synthetic")}
+    row["truth_lines"] = len(case["truth"])
+    if not case["truth"]:
+        row["skip"] = "no truth"
+        return row
+    regions, err = analyse(case["good"], case["bad"], source, case.get("extra", ()))
+    if err:
+        row["error"] = err
+        return row
+    cost = line_costs(case["bad"], regions)
+    row["regions"] = len(regions)
+    row["score"] = score_case(regions, cost, case["truth"])
+    return row
+
+
+# ---------------------------------------------------------------- datasets
+
+STAMP = re.compile(rb"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d{7}Z ?)?")
+ANSI = re.compile(rb"\x1b?\[(?:\d+)?(?:;\d+)*m")
+
+
+def cidiff_cases(tmp):
+    base = os.path.join(DATA, "cidiff")
+    ann_path = os.path.join(base, "csv", "annotations.csv")
+    if not os.path.exists(ann_path):
+        return []
+    ann = collections.defaultdict(set)
+    for row in csv.DictReader(open(ann_path)):
+        if row["type"] == "human":
+            ann[row["path"]].add(int(row["line"]) + 1)  # 0-based over cleaned lines
+
+    def clean(src, dst):  # as run_cidiff.py: ANSI and blank lines out
+        with open(src, "rb") as f, open(dst, "wb") as o:
+            for line in f.read().splitlines():
+                line = ANSI.sub(b"", line)
+                if line[STAMP.match(line).end():].strip():
+                    o.write(line + b"\n")
+
+    cases = []
+    for path in sorted(ann):
+        d = os.path.join(tmp, "cidiff", path.replace("/", "__"))
+        os.makedirs(d, exist_ok=True)
+        g, b = os.path.join(d, "success.log"), os.path.join(d, "failure.log")
+        clean(os.path.join(base, "dataset", path, "success.log"), g)
+        clean(os.path.join(base, "dataset", path, "failure.log"), b)
+        cases.append({"key": path, "good": g, "bad": b, "truth": ann[path]})
+    return cases
+
+
+def human_cases(tmp):
+    if not os.path.isdir(ISSUE_ROOT):
+        return []
+    empty = os.path.join(tmp, "empty.log")
+    open(empty, "w").close()
+    cases = []
+    for f in HUMAN:
+        if not os.path.exists(f):
+            continue
+        for c in json.load(open(f))["cases"]:
+            if not c.get("accept"):
+                continue
+            goods = [os.path.join(ISSUE_ROOT, g) for g in c.get("good", [])]
+            goods = [g if os.path.exists(g) else empty for g in goods] or [empty]
+            cases.append({"key": c["key"], "group": os.path.basename(f), "good": goods,
+                          "bad": os.path.join(ISSUE_ROOT, c["bad"]), "accept": set(c["accept"])})
+    return cases
+
+
+def human_truth(case):
+    """Every bad line of an accepted template (same hash as run_human_eval.py)."""
+    cmd = ["diff", "--json", "--all-lines", "--top", "100000"]
+    for g in case["good"]:
+        cmd += ["--good", g]
+    v, err = run_json(cmd + ["--bad", case["bad"]])
+    if err:
+        return set()
+    truth = set()
+    for it in v.get("items") or []:
+        h = hashlib.sha1((it.get("pattern") or "")[:300].encode()).hexdigest()[:16]
+        if h in case["accept"]:
+            truth.update(it.get("bad_lines") or [it.get("first_bad_line")])
+    truth.discard(None)
+    return truth
+
+
+def ranges(spec):
+    out = set()
+    for s, e in spec or []:
+        out.update(range(s, e + 1))
+    return out
+
+
+def issue_cases(auto):
+    """auto=False: hand-reviewed pairs, hand-set fault lines, grouped by the hand label.
+    auto=True: every pair, weak truth (bad lines naming an identifier from the
+    resolution discussion, first 200k lines), grouped by the heuristic label."""
+    if not (os.path.exists(COMPAR) and os.path.isdir(ISSUE_ROOT)):
+        return []
+    cases = []
+    for c in json.load(open(COMPAR))["pairs"]:
+        if not auto and not c.get("manual"):
+            continue
+        base = os.path.join(ISSUE_ROOT, c["dir"])
+        cases.append({"key": c["key"], "group": c["auto"] if auto else c["manual"], "dir": base,
+                      "good": os.path.join(base, c["good"]), "bad": os.path.join(base, c["bad"]),
+                      "truth": set() if auto else ranges(c.get("fault_lines"))})
+    return cases
+
+
+def token_truth(case):
+    sys.path.insert(0, BENCH)
+    from run_domain_eval import ground_truth  # identifier words from the resolution, not in the title
+    try:
+        meta = json.load(open(os.path.join(case["dir"], "issue.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    _, strict = ground_truth(meta)
+    if not strict:
+        return set()
+    lines = view(case["bad"], 1, 200000)
+    return {n for n, t in lines.items() if any(w in t.lower() for w in strict)}
+
+
+def xplat_cases(tmp, regen):
+    if not os.path.exists(XPLAT):
+        return []
+    lab = json.load(open(XPLAT))
+    cases = []
+    synth = [p for p in lab["pairs"] if p.get("synthetic")]
+    if synth:
+        out = os.path.join(tmp, "xplatform")
+        gen = os.path.join(BENCH, "gen_xplatform.py")
+        subprocess.run([sys.executable, "-I", gen, "--out", out, "--check", XPLAT], check=True)
+    for p in lab["pairs"]:
+        root = os.path.join(tmp, "xplatform") if p.get("synthetic") else p.get("root", "")
+        if not p.get("synthetic") and not (os.path.exists(os.path.join(root, p["bad"])) and os.path.exists(p["good"] if os.path.isabs(p["good"]) else os.path.join(root, p["good"]))):
+            continue  # real data not mounted
+        cases.append({"key": p["key"], "group": "synthetic" if p.get("synthetic") else "real",
+                      "synthetic": bool(p.get("synthetic")),
+                      "good": os.path.join(root, p["good"]), "bad": os.path.join(root, p["bad"]),
+                      "truth": ranges(p["fault_lines"]), "extra": p.get("args", [])})
+    return cases
+
+
+# ---------------------------------------------------------------- main
+
+def run_all(cases, source, jobs, prep=None):
+    def one(c):
+        if prep:
+            c["truth"] = prep(c)
+        return evaluate(c, source)
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        return list(ex.map(one, cases))
+
+
+def main():
+    global BIN
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=BIN)
+    ap.add_argument("--source", choices=("diff", "clues"), default="diff")
+    ap.add_argument("--datasets", default="cidiff,human,issues,xplatform")
+    ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--out")
+    a = ap.parse_args()
+    BIN = a.bin
+    want = a.datasets.split(",")
+    tmp = tempfile.mkdtemp(prefix="lv_region_")
+    report, rows_all = {"source": a.source, "ctx": CTX, "line_cap": LINE_CAP}, {}
+    try:
+        if "cidiff" in want:
+            rows_all["cidiff"] = run_all(cidiff_cases(tmp), a.source, a.jobs)
+        if "human" in want:
+            rows_all["human"] = run_all(human_cases(tmp), a.source, a.jobs, prep=human_truth)
+        if "issues" in want:
+            rows_all["issues"] = run_all(issue_cases(False), a.source, a.jobs)
+            rows_all["issues_auto"] = run_all(issue_cases(True), a.source, a.jobs, prep=token_truth)
+        if "xplatform" in want:
+            xp = xplat_cases(tmp, True)
+            rows_all["xplatform"] = run_all(xp, a.source, a.jobs)
+            for c in xp:
+                c["extra"] = [x for i, x in enumerate(c.get("extra", [])) if x != "--hint" and (i == 0 or c["extra"][i - 1] != "--hint")]
+            rows_all["xplatform_nohint"] = run_all(xp, a.source, a.jobs)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    summ = {}
+    for name, rows in rows_all.items():
+        summ[name] = summarize(rows)
+        summ[name]["errors"] = sum(1 for r in rows if "error" in r)
+        summ[name]["skipped"] = sum(1 for r in rows if "skip" in r)
+        groups = sorted({r.get("group") for r in rows if r.get("group")})
+        if len(groups) > 1 or name.startswith(("issues", "xplatform")):
+            summ[name]["by_group"] = {g: summarize([r for r in rows if r.get("group") == g]) for g in groups}
+    for name, s in summ.items():
+        print(table(name, s))
+        print(f"  errors {s['errors']}  skipped (no truth) {s['skipped']}")
+        for g, gs in (s.get("by_group") or {}).items():
+            print(table(f"  {name}/{g}", gs))
+        print()
+    report["summary"] = summ
+    report["cases"] = {n: [{k: v for k, v in r.items()} for r in rows] for n, rows in rows_all.items()}
+    if a.out:
+        json.dump(report, open(a.out, "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()
