@@ -547,12 +547,18 @@ fn analyze(
             let first = txt.lines().next().unwrap_or("");
             f *= level_weight(record_level(first));
             let low = first.to_ascii_lowercase();
-            let terminal = looks_like_terminal_failure(&low);
-            if terminal {
-                f *= TERMINAL_MUL;
-            }
-            if e >= tail_from && (terminal || looks_like_error(&low)) {
-                f *= TAIL_ERROR_MUL;
+            if looks_like_config_dump(&txt) {
+                // A settings block (`Video:` + indented `Key: value` lines) is not
+                // an event, even when a setting is called "fatal error hints".
+                f *= CONFIG_DUMP_MUL;
+            } else {
+                let terminal = looks_like_terminal_failure(&low);
+                if terminal {
+                    f *= TERMINAL_MUL;
+                }
+                if e >= tail_from && (terminal || looks_like_error(&low)) {
+                    f *= TAIL_ERROR_MUL;
+                }
             }
         }
         if looks_content_free(&it.template.pattern) {
@@ -856,6 +862,41 @@ fn order_anomalies(
 const LEVEL_PASS_ITEMS: usize = 500;
 const TERMINAL_MUL: f32 = 1.5;
 const TAIL_ERROR_MUL: f32 = 1.5;
+const CONFIG_DUMP_MUL: f32 = 0.25;
+
+/// A multi-line record that is a settings dump: at least 4 lines after the
+/// first, 80% of them `Key: value`, `Key:` or `{}`, the first line without a
+/// log level, and no terminal failure in the other lines.
+fn looks_like_config_dump(record: &str) -> bool {
+    let mut lines = record.lines().filter(|l| !l.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if record_level(first).is_some() {
+        return false;
+    }
+    let (mut n, mut kv) = (0usize, 0usize);
+    for l in lines {
+        n += 1;
+        let t = l.trim();
+        let key = match t.find(": ") {
+            Some(i) => &t[..i],
+            None => t.strip_suffix(':').unwrap_or(""),
+        };
+        let key_ok = !key.is_empty()
+            && key.len() <= 60
+            && key.starts_with(|c: char| c.is_alphabetic())
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || " _.()/%+-".contains(c));
+        if key_ok || t == "{}" || t == "[]" {
+            kv += 1;
+        } else if looks_like_terminal_failure(&t.to_ascii_lowercase()) {
+            return false;
+        }
+    }
+    n >= 4 && kv * 5 >= n * 4
+}
 
 /// Lines that end a run: failed assertions, fatal signals, uncaught
 /// exceptions, a build step's final error. Narrower than
@@ -1303,6 +1344,20 @@ mod tests {
             "rsrp signal 110 dbm",
         ] {
             assert!(!looks_like_terminal_failure(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn config_dump_records() {
+        let yes = "Miscellaneous:\n  Automatically start games after boot: true\n  Exit RPCS3 when process finishes: false\n  Show fatal error hints: false\n  GDB Server: 127.0.0.1:2345\n  Enable GameMode: false\n";
+        assert!(looks_like_config_dump(yes));
+        for no in [
+            "java.lang.IllegalStateException: boom\n\tat a.B.c(B.java:1)\n\tat a.B.d(B.java:2)\n\tat a.B.e(B.java:3)\n\tat a.B.f(B.java:4)",
+            "Traceback (most recent call last):\n  File \"a.py\", line 1, in <module>\n  File \"b.py\", line 2, in f\n  File \"c.py\", line 3, in g\nValueError: x",
+            "E/AndroidRuntime: FATAL EXCEPTION: main\nProcess: a, PID: 1\nType: crash\nReason: x\nCause: y",
+            "Video:\n  Renderer: Vulkan",
+        ] {
+            assert!(!looks_like_config_dump(no), "{no}");
         }
     }
 
