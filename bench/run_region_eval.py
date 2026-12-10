@@ -88,6 +88,10 @@ def regions_from_clues(v):
     seq = v if isinstance(v, list) else next((v[k] for k in ("regions", "clues", "items") if isinstance(v.get(k), list)), [])
     out = []
     for r in seq:
+        if "bad_start_line" in r:  # clues.rs v1: the lines actually shown to the AI
+            shown = [x["line_no"] for x in r.get("bad_excerpt") or []] or [r["bad_start_line"], r["bad_end_line"]]
+            out.append((min(shown), max(shown), int(r["bad_start_line"])))
+            continue
         src = r.get("bad") if isinstance(r.get("bad"), dict) else r
         s = src.get("start") or src.get("bad_start") or src.get("start_line")
         e = src.get("end") or src.get("bad_end") or src.get("end_line")
@@ -235,6 +239,8 @@ def evaluate(case, source):
     if not case["truth"]:
         row["skip"] = "no truth"
         return row
+    if source == "clues":
+        return evaluate_clues(case, row)
     regions, err = analyse(case["good"], case["bad"], source, case.get("extra", ()))
     if err:
         row["error"] = err
@@ -242,6 +248,26 @@ def evaluate(case, source):
     cost = line_costs(case["bad"], regions)
     row["regions"] = len(regions)
     row["score"] = score_case(regions, cost, case["truth"])
+    return row
+
+
+def evaluate_clues(case, row):
+    """Run `logveer clues` at each budget and score only the bad lines it shows;
+    bytes = the Markdown pack size it reports (what would be pasted to the AI)."""
+    goods = case["good"] if isinstance(case["good"], list) else [case["good"]]
+    res = {}
+    for K, B in sorted({(K0, b) for b in BS} | {(k, B0) for k in KS}):
+        cmd = ["clues", "--json", "--regions", str(K), "--budget", str(B), *case.get("extra", ())]
+        for g in goods:
+            cmd += ["--good", g]
+        v, err = run_json(cmd + ["--bad", case["bad"]])
+        if err:
+            row["error"] = err
+            return row
+        lines = sorted({n for r in v.get("regions") or [] for s, e in r.get("shown_ranges") or [] for n in range(s, e + 1)})
+        res[f"K{K}_B{B}"] = {"bytes": v.get("markdown_bytes", 0), **{f"N{N}": covered(lines, case["truth"], N) for N in NS}}
+        row["regions"] = len(v.get("regions") or [])
+    row["score"] = res
     return row
 
 
