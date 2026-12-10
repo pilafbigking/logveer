@@ -171,7 +171,24 @@ fn base_name(path: &str) -> String {
 }
 
 /// Members of a file (one virtual member for a plain file) with stats.
-fn members_of(file: &IndexedLogFile, tag_ids: &mut HashMap<String, u32>) -> Vec<Member> {
+/// Templates with no literal word (only numbers / wildcards, e.g. a line of
+/// coordinates or addresses): they match across unrelated files, so they do
+/// not count toward template overlap.
+fn informative(drain: &Drain, t: u32, cache: &mut HashMap<u32, bool, FxBuild>) -> bool {
+    *cache.entry(t).or_insert_with(|| {
+        drain
+            .template_pattern(t)
+            .split_whitespace()
+            .any(|tok| tok != "<*>" && tok.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2)
+    })
+}
+
+fn members_of(
+    file: &IndexedLogFile,
+    drain: &Drain,
+    tag_ids: &mut HashMap<String, u32>,
+    info: &mut HashMap<u32, bool, FxBuild>,
+) -> Vec<Member> {
     let n = file.entry_templates.len();
     let mut spans: Vec<(String, String, usize, usize, u64)> = Vec::new();
     if file.meta.members.is_empty() {
@@ -213,12 +230,23 @@ fn members_of(file: &IndexedLogFile, tag_ids: &mut HashMap<String, u32>) -> Vec<
             } else {
                 file.meta.members[k].line_count
             };
-            let sample_end = e.min(s + SAMPLE_ENTRIES);
-            let texts = if sample_end > s {
-                indexer::read_entry_texts(file, s, sample_end).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            // Head, middle and tail: a long log can open with a header
+            // (device info, settings) that alone looks like a document.
+            let mut texts = Vec::new();
+            let w = SAMPLE_ENTRIES / 3;
+            let mut windows = vec![(s, e.min(s + w))];
+            if e - s > 3 * w {
+                let mid = s + (e - s) / 2;
+                windows.push((mid, mid + w));
+                windows.push((e - w, e));
+            } else if e > s + w {
+                windows.push((s + w, e.min(s + SAMPLE_ENTRIES)));
+            }
+            for (a, b) in windows {
+                if b > a {
+                    texts.extend(indexer::read_entry_texts(file, a, b).unwrap_or_default());
+                }
+            }
             let sample: Vec<&str> = texts
                 .iter()
                 .flat_map(|t| t.split('\n'))
@@ -229,13 +257,15 @@ fn members_of(file: &IndexedLogFile, tag_ids: &mut HashMap<String, u32>) -> Vec<
             } else {
                 ""
             };
-            let class = bundle::classify_sample(&rel, container, &sample);
+            let class = bundle::classify_member(&rel, container, &sample, e - s);
             let mut counts: HashMap<u32, u32, FxBuild> = HashMap::with_hasher(FxBuild);
             let mut local_tags: HashSet<&str, FxBuild> = HashSet::with_hasher(FxBuild);
             let mut last_tag: Option<&str> = None;
             for i in s..e {
                 let t = file.entry_templates[i];
-                *counts.entry(t).or_default() += 1;
+                if informative(drain, t, info) {
+                    *counts.entry(t).or_default() += 1;
+                }
                 let tag = file.entry_modules.get(i);
                 if let Some(tg) = tag
                     && tag != last_tag
@@ -310,7 +340,7 @@ fn group_stats(ms: &[Member], g: &Group) -> GroupStats {
         if let Some(kd) = m.class.kind {
             *kinds.entry(kd).or_default() += m.entries();
         }
-        let key = stream_key(&m.normalized);
+        let key = bundle::stream_key(&m.normalized);
         if !names.contains(&key) {
             names.push(key);
         }
@@ -330,22 +360,6 @@ fn group_stats(ms: &[Member], g: &Group) -> GroupStats {
     }
 }
 
-/// Stream key of a normalized member name: purely numeric tokens (shard
-/// and rotation numbers, date / time parts such as MediaTek's
-/// `main_log_2__2026_1210_120000`) are dropped, so shards of one stream
-/// share a key. Names that are only numbers keep their normalized form.
-pub(crate) fn stream_key(normalized: &str) -> String {
-    let kept: Vec<&str> = normalized
-        .split('_')
-        .filter(|t| !t.is_empty() && !t.bytes().all(|c| c.is_ascii_digit()))
-        .collect();
-    if kept.is_empty() {
-        normalized.to_owned()
-    } else {
-        kept.join("_")
-    }
-}
-
 /// Group a side's log members by stream key (rotations / shards).
 fn group_by_name(ms: &[Member]) -> Vec<Group> {
     let mut order: Vec<String> = Vec::new();
@@ -354,7 +368,7 @@ fn group_by_name(ms: &[Member]) -> Vec<Group> {
         if !m.is_log() {
             continue;
         }
-        let key = stream_key(&m.normalized);
+        let key = bundle::stream_key(&m.normalized);
         if !by.contains_key(&key) {
             order.push(key.clone());
         }
@@ -601,8 +615,12 @@ fn judge(bad: &SideView, good: &SideView, identical: bool) -> (Verdict, Vec<Reas
             &mut rs,
         );
     }
-    if let (Some(a), Some(b)) = (bad.span_ms, good.span_ms) {
-        let (lo, hi) = (a.min(b).max(1), a.max(b));
+    if let (Some(a), Some(b)) = (bad.span_ms, good.span_ms)
+        && a > 0
+        && b > 0
+        && lo >= 20
+    {
+        let (lo, hi) = (a.min(b), a.max(b));
         if hi >= 60_000 && hi / lo >= 50 {
             worst(
                 Verdict::Partial,
@@ -648,10 +666,21 @@ fn judge(bad: &SideView, good: &SideView, identical: bool) -> (Verdict, Vec<Reas
     (v, rs, cov_e)
 }
 
-/// Whether a pair is still diffed pairwise: anything but `not_comparable`,
-/// and identical inputs (their empty diff is the true answer).
+/// Whether a pair is still diffed pairwise. Single-file mode is used only
+/// when the good side contributes nothing usable (empty, not a log, another
+/// kind of log, almost no shared messages) and the bad side is a log.
+/// Identical inputs keep their (empty) diff; a non-log bad input (a broken
+/// config next to a working one) keeps the pairwise diff, labelled.
 fn diffable(v: Verdict, rs: &[Reason]) -> bool {
-    v != Verdict::NotComparable || (!rs.is_empty() && rs.iter().all(|r| r.code == "identical"))
+    if v != Verdict::NotComparable || rs.iter().any(|r| r.code == "bad_not_log") {
+        return true;
+    }
+    !rs.iter().any(|r| {
+        matches!(
+            r.code.as_str(),
+            "good_empty" | "good_not_log" | "kind_mismatch" | "length_gap" | "low_template_overlap"
+        )
+    })
 }
 
 pub(crate) fn kind_name(k: LogKind) -> &'static str {
@@ -750,10 +779,19 @@ fn side_label(i: Option<usize>) -> String {
 /// Build the comparability report and the diff plan. `profile` (3gpp)
 /// inputs are canonicalized for cross-platform comparison and never switch
 /// to single-file mode automatically.
-pub(crate) fn plan(goods: &[IndexedLogFile], bad: &IndexedLogFile, canonical: bool) -> Plan {
+pub(crate) fn plan(
+    goods: &[IndexedLogFile],
+    bad: &IndexedLogFile,
+    drain: &Drain,
+    canonical: bool,
+) -> Plan {
     let mut tag_ids = HashMap::new();
-    let bad_ms = members_of(bad, &mut tag_ids);
-    let good_ms: Vec<Vec<Member>> = goods.iter().map(|g| members_of(g, &mut tag_ids)).collect();
+    let mut info = HashMap::with_hasher(FxBuild);
+    let bad_ms = members_of(bad, drain, &mut tag_ids, &mut info);
+    let good_ms: Vec<Vec<Member>> = goods
+        .iter()
+        .map(|g| members_of(g, drain, &mut tag_ids, &mut info))
+        .collect();
 
     let mut members = Vec::new();
     let mut skipped = Vec::new();
@@ -1183,6 +1221,20 @@ fn plan_bundle(
         });
     }
 
+    if covered[1] + covered[2] == 0 && !plans.is_empty() {
+        // Nothing paired: rank all bad-side logs together (one single-file
+        // stream, no per-stream cap), as for a single file.
+        let mut all: Vec<(usize, usize)> = plans.iter().flat_map(|p| p.bad.clone()).collect();
+        all.sort_unstable();
+        plans = vec![StreamPlan {
+            bad: all,
+            good: vec![Vec::new(); n_good],
+            paired: false,
+            report_idx: usize::MAX,
+            pairs: Vec::new(),
+        }];
+    }
+
     let mut unpaired_good = Vec::new();
     for f in 0..n_good {
         for (gi, g) in good_groups[f].iter().enumerate() {
@@ -1314,6 +1366,52 @@ fn gather(file: &IndexedLogFile, ranges: &[(usize, usize)]) -> (IndexedLogFile, 
     )
 }
 
+/// The single range covering `ranges` when they are adjacent.
+fn contiguous(ranges: &[(usize, usize)]) -> Option<(usize, usize)> {
+    let mut r = ranges.to_vec();
+    r.sort_unstable();
+    let mut it = r.into_iter();
+    let (s, mut e) = it.next()?;
+    for (a, b) in it {
+        if a != e {
+            return None;
+        }
+        e = b;
+    }
+    Some((s, e))
+}
+
+/// New-to-original entry map of [`gather`] for `ranges`.
+fn gather_map(ranges: &[(usize, usize)]) -> Vec<u32> {
+    let mut r = ranges.to_vec();
+    r.sort_unstable();
+    r.into_iter()
+        .flat_map(|(s, e)| (s as u32)..(e as u32))
+        .collect()
+}
+
+/// Fallback for streams split over the merged index: diff copies.
+fn gather_diff(
+    goods: &[IndexedLogFile],
+    bad: &IndexedLogFile,
+    drain: &Drain,
+    cfg: &DiffConfig,
+    p: &StreamPlan,
+) -> DiffSummary {
+    let sorted = |r: &[(usize, usize)]| {
+        let mut r = r.to_vec();
+        r.sort_unstable();
+        r
+    };
+    let (bslice, _) = gather(bad, &sorted(&p.bad));
+    let gslices: Vec<IndexedLogFile> = goods
+        .iter()
+        .zip(&p.good)
+        .map(|(g, r)| gather(g, &sorted(r)).0)
+        .collect();
+    diff_engine::diff(&gslices, &bslice, drain, cfg)
+}
+
 fn empty_like(file: &IndexedLogFile) -> IndexedLogFile {
     gather(file, &[]).0
 }
@@ -1355,41 +1453,38 @@ pub(crate) fn diff_streams(
     let mut divergence: Option<(f32, usize)> = None;
     let mut hint_focus: Option<(f32, usize)> = None;
     let mut pairs = Vec::new();
-    let whole = |f: &IndexedLogFile, r: &[(usize, usize)]| r == [(0, f.entry_templates.len())];
     for p in plans {
-        // A side covered entirely by the stream is used as is (no copy).
-        let bad_whole = whole(bad, &p.bad);
-        let (bslice, bmap) = if bad_whole {
-            (None, Vec::new())
+        // Usual case: one contiguous range per side, diffed in place.
+        let bad_r = contiguous(&p.bad);
+        let good_r: Option<Vec<(usize, usize)>> = p
+            .good
+            .iter()
+            .map(|r| {
+                if r.is_empty() {
+                    Some((0, 0))
+                } else {
+                    contiguous(r)
+                }
+            })
+            .collect();
+        let mut s = if let (Some(br), Some(gr)) = (bad_r, &good_r) {
+            diff_engine::diff_in_ranges(goods, gr, bad, br, drain, cfg)
         } else {
-            let (s, m) = gather(bad, &p.bad);
-            (Some(s), m)
+            gather_diff(goods, bad, drain, cfg, p)
         };
-        let goods_whole = goods.iter().zip(&p.good).all(|(g, r)| whole(g, r));
-        let mut gmaps = Vec::with_capacity(goods.len());
-        let gslices: Vec<IndexedLogFile> = if goods_whole {
-            Vec::new()
+        let (bmap, gmaps): (Vec<u32>, Vec<Vec<u32>>) = if bad_r.is_some() && good_r.is_some() {
+            (Vec::new(), Vec::new())
         } else {
-            goods
-                .iter()
-                .zip(&p.good)
-                .map(|(g, r)| {
-                    let (s, m) = gather(g, r);
-                    gmaps.push(m);
-                    s
-                })
-                .collect()
+            (
+                gather_map(&p.bad),
+                p.good.iter().map(|r| gather_map(r)).collect(),
+            )
         };
-        let mut s = diff_engine::diff(
-            if goods_whole { goods } else { &gslices },
-            bslice.as_ref().unwrap_or(bad),
-            drain,
-            cfg,
-        );
-        drop(gslices);
-        drop(bslice);
-        let rep = &mut report.streams[p.report_idx];
-        let weight = match (p.paired, rep.verdict) {
+        // `usize::MAX`: all bad-side logs ranked together (nothing paired).
+        let merged_all = p.report_idx == usize::MAX;
+        let verdict = report.streams.get(p.report_idx).and_then(|r| r.verdict);
+        let weight = match (p.paired, verdict) {
+            (false, _) if merged_all => 1.0,
             (false, _) => SINGLE_WEIGHT,
             (true, Some(Verdict::Partial)) => PARTIAL_WEIGHT,
             _ => 1.0,
@@ -1401,10 +1496,12 @@ pub(crate) fn diff_streams(
                 .and_then(|m| m.get(e))
                 .map_or(e, |&x| x as usize)
         };
-        if !p.paired {
+        if !p.paired && !merged_all {
             s.items.truncate(SINGLE_STREAM_ITEMS);
         }
-        rep.items = s.items.len();
+        if let Some(rep) = report.streams.get_mut(p.report_idx) {
+            rep.items = s.items.len();
+        }
         let top = s.items.first().map_or(0.0, |i| i.severity_score * weight);
         for mut it in s.items {
             let t = &mut it.template;

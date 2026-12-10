@@ -492,7 +492,7 @@ impl Analysis {
 
     fn plan(&self) -> &compare::Plan {
         self.plan
-            .get_or_init(|| compare::plan(self.good(), self.bad(), self.canonical))
+            .get_or_init(|| compare::plan(self.good(), self.bad(), &self.drain, self.canonical))
     }
 
     /// Whether the inputs can be compared, how each file / bundle member was

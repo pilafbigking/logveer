@@ -774,9 +774,29 @@ fn rotation_number(rel_path: &str) -> u32 {
     0
 }
 
-fn member_sort_key(rel_path: &str) -> (String, Reverse<u32>, String) {
+/// Stream key of a normalized member name: purely numeric tokens (shard
+/// and rotation numbers, date / time parts such as MediaTek's
+/// `main_log_2__2026_1210_120000`) are dropped, so shards of one stream
+/// share a key. Names that are only numbers keep their normalized form.
+pub fn stream_key(normalized: &str) -> String {
+    let kept: Vec<&str> = normalized
+        .split('_')
+        .filter(|t| !t.is_empty() && !t.bytes().all(|c| c.is_ascii_digit()))
+        .collect();
+    if kept.is_empty() {
+        normalized.to_owned()
+    } else {
+        kept.join("_")
+    }
+}
+
+/// Members of one stream (same [`stream_key`]) sort next to each other, so
+/// each stream is one contiguous range of the merged index.
+fn member_sort_key(rel_path: &str) -> (String, String, Reverse<u32>, String) {
+    let n = normalize_member_name(rel_path);
     (
-        normalize_member_name(rel_path),
+        stream_key(&n),
+        n,
         Reverse(rotation_number(rel_path)),
         rel_path.to_owned(),
     )
@@ -2125,7 +2145,28 @@ const SCRIPT_EXTS: &[&str] = &[
     "py", "sh", "bash", "zsh", "ps1", "psm1", "bat", "cmd", "js", "mjs", "cjs", "ts", "tsx", "jsx",
     "rs", "c", "cc", "cpp", "cxx", "h", "hpp", "java", "kt", "kts", "go", "rb", "pl", "php",
     "swift", "m", "mm", "cs", "scala", "lua", "r", "gradle", "cmake", "mk", "groovy", "dart",
-    "vue", "sql",
+    "vue", "sql", "bzl", "bazel", "nix", "tf", "hcl",
+];
+/// Build files and the like without an extension.
+const SCRIPT_NAMES: &[&str] = &[
+    "makefile",
+    "dockerfile",
+    "build",
+    "workspace",
+    "cmakelists.txt",
+    "jenkinsfile",
+    "rakefile",
+    "gemfile",
+    "podfile",
+    "vagrantfile",
+];
+const DOC_NAMES: &[&str] = &[
+    "license",
+    "copying",
+    "notice",
+    "authors",
+    "changelog",
+    ".bazelversion",
 ];
 const DOC_EXTS: &[&str] = &[
     "md",
@@ -2293,10 +2334,61 @@ fn is_doc_line(t: &str) -> bool {
         }
 }
 
+/// A line that looks like a log record or a failure report (level marker,
+/// error words): keeps content-based document / code guesses away from
+/// annotated logs, crash dumps and register dumps.
+fn is_log_signal(line: &str) -> bool {
+    let t = line.trim_start();
+    let b = t.as_bytes();
+    let level = |c: u8| matches!(c, b'E' | b'W' | b'F' | b'I' | b'D' | b'V');
+    if b.len() >= 3
+        && ((level(b[0]) && matches!(b[1], b' ' | b'/' | b'(') && b[2] != b' ')
+            || (b[0] == b'[' && level(b[1]) && b[2] == b']'))
+    {
+        return true;
+    }
+    let low = t.to_ascii_lowercase();
+    const WORDS: &[&str] = &[
+        "error",
+        "fail",
+        "fatal",
+        "panic",
+        "exception",
+        "assert",
+        "warn",
+        "traceback",
+        "abort",
+        "segfault",
+        "crash",
+        "timeout",
+        "timed out",
+        "denied",
+        "refused",
+        "killed",
+    ];
+    WORDS.iter().any(|w| low.contains(w))
+}
+
 /// Classify a file / member from its name and first lines (`sample`, up to
 /// a few hundred lines). `container_kind` is the bundle container for single
 /// inputs (`evtx`, `pcap`, `journal`, ...) or empty.
 pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Classification {
+    classify_member(name, container_kind, sample, sample.len())
+}
+
+/// Content-based document / code guesses only for members up to this many
+/// entries: real configs and scripts are small; a large file with a
+/// `key: value` header (device info, settings dump) is a log.
+const MAX_GUESSED_DOC_ENTRIES: usize = 5000;
+
+/// [`classify_sample`] for a member of `entries` entries (the sample is a
+/// part of it).
+pub fn classify_member(
+    name: &str,
+    container_kind: &str,
+    sample: &[&str],
+    entries: usize,
+) -> Classification {
     use InputClass as C;
     match container_kind {
         "evtx" => return Classification::new(C::Log, Some(LogKind::WindowsEvent), "decoded evtx"),
@@ -2337,7 +2429,7 @@ pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Cla
     let n = lines.len();
     let mut with_prefix = 0usize;
     let mut kind_hits: HashMap<LogKind, usize> = HashMap::new();
-    let (mut ci, mut code, mut doc) = (0usize, 0usize, 0usize);
+    let (mut ci, mut code, mut doc, mut signals) = (0usize, 0usize, 0usize, 0usize);
     let mut bugreport = false;
     let mut junit = false;
     for l in &lines {
@@ -2356,6 +2448,9 @@ pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Cla
         }
         if is_doc_line(l) {
             doc += 1;
+        }
+        if is_log_signal(l) {
+            signals += 1;
         }
         if l.starts_with("== dumpstate:")
             || l.starts_with("Bugreport format version")
@@ -2382,8 +2477,15 @@ pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Cla
     // Code / documents only when the text has few log prefixes: Python
     // tracebacks and config dumps inside logs must stay logs.
     let shebang = lines[0].starts_with("#!");
+    // Content-based guesses only for text with (almost) no log signals.
+    let quiet = signals < 3 && signals * 10 < n && entries <= MAX_GUESSED_DOC_ENTRIES;
     if ts_ratio < 0.2 {
-        if SCRIPT_EXTS.contains(&ext.as_str()) || shebang {
+        let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+        if DOC_NAMES.contains(&base) || DOC_NAMES.iter().any(|d| base.starts_with(&format!("{d}.")))
+        {
+            return Classification::new(C::Document, None, format!("project file ({base})"));
+        }
+        if SCRIPT_EXTS.contains(&ext.as_str()) || SCRIPT_NAMES.contains(&base) || shebang {
             let why = if shebang {
                 "script (shebang)".to_owned()
             } else {
@@ -2391,10 +2493,11 @@ pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Cla
             };
             return Classification::new(C::Script, None, why);
         }
-        if code * 2 >= n && code >= 5 {
+        if quiet && code * 2 >= n && code >= 5 {
             return Classification::new(C::Script, None, "looks like source code");
         }
-        if DOC_EXTS.contains(&ext.as_str()) || ext == "json" || ext == "xml" {
+        // A README / markdown with pasted log output is kept as a log.
+        if quiet && (DOC_EXTS.contains(&ext.as_str()) || ext == "json" || ext == "xml") {
             return Classification::new(C::Document, None, format!("document / config (.{ext})"));
         }
         let first = lines[0].trim_start();
@@ -2404,7 +2507,7 @@ pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Cla
         {
             return Classification::new(C::Document, None, "markup document");
         }
-        if doc * 10 >= n * 7 && n >= 5 && ci == 0 {
+        if quiet && doc * 10 >= n * 7 && n >= 5 && ci == 0 {
             return Classification::new(C::Document, None, "looks like a document / config");
         }
     }

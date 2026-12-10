@@ -323,3 +323,39 @@ fn gen_large_platform_bundles() {
         b.bytes >> 20
     );
 }
+
+#[test]
+fn diff_in_ranges_over_full_ranges_equals_diff() {
+    let d = tempfile::tempdir().unwrap();
+    let g1 = write(d.path(), "g1.log", &logcat_lines(500, "Svc", ""));
+    let g2 = write(d.path(), "g2.log", &logcat_lines(450, "Svc", ""));
+    let mut bad = logcat_lines(480, "Svc", "");
+    bad.push_str("12-10 12:59:59.000  1000  1100 E Svc: connect failed: ECONNREFUSED\n");
+    bad.push_str("12-10 12:59:59.500  1000  1100 F Svc: FATAL EXCEPTION: main\n");
+    let b = write(d.path(), "b.log", &bad);
+    let an = Analysis::open(
+        vec![Input::Path(g1), Input::Path(g2)],
+        Input::Path(b),
+        &AnalysisOptions::default(),
+    )
+    .unwrap();
+    let cfg = DiffConfig::default();
+    let full = diff_engine::diff(an.good(), an.bad(), an.drain(), &cfg);
+    let ranges: Vec<(usize, usize)> = an
+        .good()
+        .iter()
+        .map(|g| (0, g.entry_templates.len()))
+        .collect();
+    let ranged = diff_engine::diff_in_ranges(
+        an.good(),
+        &ranges,
+        an.bad(),
+        (0, an.bad().entry_templates.len()),
+        an.drain(),
+        &cfg,
+    );
+    assert_eq!(
+        serde_json::to_string(&full).unwrap(),
+        serde_json::to_string(&ranged).unwrap()
+    );
+}
