@@ -123,6 +123,107 @@ impl Domain {
     }
 }
 
+/// Chip / BSP vendor whose own tags and driver lines show in a device log.
+/// Used by the diff engine to tell "only in this log because the phones run
+/// on different chips" apart from real differences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Platform {
+    Mediatek,
+    Qualcomm,
+    Exynos,
+    Unisoc,
+}
+
+impl Platform {
+    pub(crate) const ALL: [Platform; 4] = [
+        Platform::Mediatek,
+        Platform::Qualcomm,
+        Platform::Exynos,
+        Platform::Unisoc,
+    ];
+
+    /// Lower-case word prefixes that only this vendor's BSP prints
+    /// (`mtk_charger`, `[mtk charger]`, `vendor.qti.hardware...`, `kgsl`).
+    fn prefixes(self) -> &'static [&'static str] {
+        match self {
+            Platform::Mediatek => &[
+                "mtk", "mediatek", "ccci", "mt65", "mt66", "mt67", "mt68", "mt69", "mt81", "mt83",
+                "mtkcam", "aee", "mdlogger",
+            ],
+            Platform::Qualcomm => &[
+                "qcom", "qti", "qualcomm", "msm", "adreno", "kgsl", "cnss", "wcnss", "qmi",
+                "qcrild", "qcril", "qsee", "chre", "camx", "cam_",
+            ],
+            Platform::Exynos => &["exynos", "slsi", "sec_", "samsung_s"],
+            Platform::Unisoc => &["sprd", "unisoc", "spreadtrum"],
+        }
+    }
+
+    /// Vendor of a tag or line, from its words; `None` when nothing in it is
+    /// vendor specific. Words are split on anything but letters, digits and
+    /// `_`, so `vendor.qti.hardware` and `[mtk charger]` both match.
+    pub(crate) fn of_text(text: &str) -> Option<Platform> {
+        if !text.bytes().any(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        for w in text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| w.len() >= 3)
+        {
+            let w = w.to_ascii_lowercase();
+            for p in Platform::ALL {
+                if p.prefixes().iter().any(|pre| {
+                    w.starts_with(pre)
+                        // Short prefixes that start ordinary words must be the
+                        // whole word or `_`/digit-joined (`aee_dumpstate`,
+                        // `qmi_fw`), so `aeeration` or `chrome` do not count.
+                        && (!matches!(*pre, "aee" | "qmi" | "chre" | "msm")
+                            || w.len() == pre.len()
+                            || w.as_bytes()[pre.len()] == b'_'
+                            || w.as_bytes()[pre.len()].is_ascii_digit())
+                }) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Tags of platform-neutral layers (Android framework, runtime, native crash
+/// reporting, telephony): never treated as vendor noise even when a line
+/// mentions a vendor component.
+pub(crate) fn is_platform_neutral_tag(tag: &str) -> bool {
+    const NEUTRAL: &[&str] = &[
+        "activitymanager",
+        "activitytaskmanager",
+        "androidruntime",
+        "libc",
+        "debug",
+        "crash_dump",
+        "crash_dump64",
+        "tombstoned",
+        "inputdispatcher",
+        "windowmanager",
+        "packagemanager",
+        "system.err",
+        "art",
+        "zygote",
+        "zygote64",
+        "rilj",
+        "ril",
+        "telephony",
+        "servicestate",
+        "connectivityservice",
+        "wifiservice",
+        "watchdog",
+        "lowmemorykiller",
+        "lmkd",
+    ];
+    let t = tag.trim().to_ascii_lowercase();
+    NEUTRAL.contains(&t.as_str())
+}
+
 const SIGNAL_MUL: f32 = 1.6;
 const NOISE_MUL: f32 = 0.4;
 
@@ -577,6 +678,28 @@ mod tests {
         ];
         assert_eq!(Domain::detect(k).map(|d| d.0), Some(Domain::K8s));
         assert_eq!(Domain::detect(["hello <*>", "world"]), None);
+    }
+
+    #[test]
+    fn vendor_words_are_recognised() {
+        use Platform::*;
+        assert_eq!(Platform::of_text("mtk_charger"), Some(Mediatek));
+        assert_eq!(Platform::of_text("[mtk charger] vbat=<*>"), Some(Mediatek));
+        assert_eq!(Platform::of_text("MTK_CAM_HAL"), Some(Mediatek));
+        assert_eq!(Platform::of_text("ccci_fsd"), Some(Mediatek));
+        assert_eq!(Platform::of_text("mtkpower@impl"), Some(Mediatek));
+        assert_eq!(
+            Platform::of_text("vendor.qti.hardware.radio@1.0"),
+            Some(Qualcomm)
+        );
+        assert_eq!(Platform::of_text("kgsl-3d0: ..."), Some(Qualcomm));
+        assert_eq!(Platform::of_text("msm_vidc: open"), Some(Qualcomm));
+        assert_eq!(Platform::of_text("ActivityManager"), None);
+        assert_eq!(Platform::of_text("aeration started"), None);
+        assert_eq!(Platform::of_text("chrome"), None);
+        assert_eq!(Platform::of_text("message"), None);
+        assert!(is_platform_neutral_tag("AndroidRuntime"));
+        assert!(!is_platform_neutral_tag("mtk_charger"));
     }
 
     #[test]
