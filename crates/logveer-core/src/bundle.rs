@@ -13,11 +13,12 @@ use crate::Result;
 use crate::decoder::{self, DecoderRule};
 use crate::error::CoreError;
 use crate::models::{
-    BundleMember, BundleMemberPair, FxBuild, IndexedLogFile, LogSource, TempSpool,
+    BundleMember, BundleMemberPair, FxBuild, IndexedLogFile, LogSource, SkippedMember, TempSpool,
 };
 use flate2::read::MultiGzDecoder;
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ pub struct PreparedInput {
     pub members: Vec<BundleMember>,
     /// Byte offsets in the merged stream where members `1..` begin.
     pub member_byte_starts: Vec<u64>,
+    /// Members left out (binary content / extension, file cap).
+    pub skipped: Vec<SkippedMember>,
 }
 
 struct SpoolWriter {
@@ -503,6 +506,28 @@ fn should_skip_rel_path(rel: &str, decoders: &[DecoderRule]) -> bool {
     has_binary_ext(rel)
 }
 
+/// Record for a member skipped because of a binary extension.
+fn binary_ext_skip(rel: &str) -> SkippedMember {
+    skipped_entry(rel, "binary_extension")
+}
+
+/// VCS / OS metadata paths are skipped silently (not worth reporting).
+fn is_metadata_path(rel: &str) -> bool {
+    rel.split(['/', '\\']).any(|seg| {
+        matches!(
+            seg,
+            "__MACOSX" | ".git" | "node_modules" | ".DS_Store" | "Thumbs.db"
+        )
+    })
+}
+
+fn skipped_entry(rel: &str, reason: &str) -> SkippedMember {
+    SkippedMember {
+        rel_path: rel.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
 fn is_tar_header(buf: &[u8], path: &Path) -> bool {
     if buf.len() >= 263 && &buf[257..262] == b"ustar" {
         return true;
@@ -789,6 +814,7 @@ pub fn prepare_path_with_options(
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
+            skipped: Vec::new(),
         });
     }
     if decoder::is_logarchive_dir(path) {
@@ -802,6 +828,7 @@ pub fn prepare_path_with_options(
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
+            skipped: Vec::new(),
         });
     }
     if path.is_dir() {
@@ -914,6 +941,7 @@ pub fn prepare_path_with_options(
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
+            skipped: Vec::new(),
         });
     }
 
@@ -928,6 +956,7 @@ pub fn prepare_path_with_options(
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
+            skipped: Vec::new(),
         });
     }
 
@@ -942,6 +971,7 @@ pub fn prepare_path_with_options(
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
+            skipped: Vec::new(),
         });
     }
 
@@ -964,6 +994,7 @@ pub fn prepare_path_with_options(
             source,
             members: Vec::new(),
             member_byte_starts: Vec::new(),
+            skipped: Vec::new(),
         });
     }
 
@@ -985,6 +1016,7 @@ pub fn prepare_path_with_options(
                 source,
                 members: Vec::new(),
                 member_byte_starts: Vec::new(),
+                skipped: Vec::new(),
             });
         }
     }
@@ -995,6 +1027,7 @@ pub fn prepare_path_with_options(
         source: LogSource::File(path.to_path_buf()),
         members: Vec::new(),
         member_byte_starts: Vec::new(),
+        skipped: Vec::new(),
     })
 }
 
@@ -1477,6 +1510,7 @@ fn prepare_single_compressed(
         source,
         members: Vec::new(),
         member_byte_starts: Vec::new(),
+        skipped: Vec::new(),
     })
 }
 
@@ -1485,11 +1519,18 @@ fn collect_dir_files(
     dir: &Path,
     decoders: &[DecoderRule],
     out: &mut Vec<(String, PathBuf)>,
+    skipped: &mut Vec<SkippedMember>,
 ) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for ent in entries {
         if out.len() >= MAX_BUNDLE_FILES {
+            if !skipped.iter().any(|s| s.reason == "too_many_files") {
+                skipped.push(skipped_entry(
+                    &dir.strip_prefix(root).unwrap_or(dir).to_string_lossy(),
+                    "too_many_files",
+                ));
+            }
             break;
         }
         let ft = ent.file_type()?;
@@ -1503,10 +1544,13 @@ fn collect_dir_files(
             .to_string_lossy()
             .replace('\\', "/");
         if should_skip_rel_path(&rel, decoders) {
+            if ft.is_file() && !is_metadata_path(&rel) {
+                skipped.push(binary_ext_skip(&rel));
+            }
             continue;
         }
         if ft.is_dir() {
-            collect_dir_files(root, &p, decoders, out)?;
+            collect_dir_files(root, &p, decoders, out, skipped)?;
         } else if ft.is_file() {
             out.push((rel, p));
         }
@@ -1521,7 +1565,8 @@ fn prepare_directory(
     decoders: &[DecoderRule],
 ) -> Result<PreparedInput> {
     let mut files = Vec::new();
-    collect_dir_files(root, root, decoders, &mut files)?;
+    let mut skipped = Vec::new();
+    collect_dir_files(root, root, decoders, &mut files, &mut skipped)?;
     files.sort_by_key(|a| member_sort_key(&a.0));
 
     let mut sw = SpoolWriter::new(threshold);
@@ -1546,6 +1591,7 @@ fn prepare_directory(
         } else {
             let f = File::open(&p)?;
             let Some(w) = copy_member_stream(BufReader::new(f), &rel, decoders, &mut sw)? else {
+                skipped.push(skipped_entry(&rel, "binary_content"));
                 continue;
             };
             w
@@ -1579,6 +1625,7 @@ fn prepare_directory(
         source,
         members,
         member_byte_starts,
+        skipped,
     })
 }
 
@@ -1676,12 +1723,15 @@ fn prepare_zip<R: Read + Seek>(
     let arch_err = |e: zip::result::ZipError| CoreError::Archive(format!("zip: {e}"));
     let mut zip = zip::ZipArchive::new(r).map_err(arch_err)?;
     let mut items: Vec<(String, usize)> = Vec::new();
+    let mut skipped = Vec::new();
     for i in 0..zip.len() {
         let m = zip.by_index_raw(i).map_err(arch_err)?;
         if m.is_file() {
             let rel = m.name().replace('\\', "/");
             if !should_skip_rel_path(&rel, decoders) {
                 items.push((rel, i));
+            } else if !is_metadata_path(&rel) {
+                skipped.push(binary_ext_skip(&rel));
             }
         }
     }
@@ -1697,6 +1747,7 @@ fn prepare_zip<R: Read + Seek>(
 
     for (rel, idx) in items {
         if members.len() >= MAX_BUNDLE_FILES {
+            skipped.push(skipped_entry(&rel, "too_many_files"));
             break;
         }
         let m = zip.by_index(idx).map_err(arch_err)?;
@@ -1724,6 +1775,7 @@ fn prepare_zip<R: Read + Seek>(
             let start_byte = sw.total_bytes;
             let start_line = sw.total_lines + 1;
             let Some(written) = copy_member_stream(m2, &rel, decoders, &mut sw)? else {
+                skipped.push(skipped_entry(&rel, "binary_content"));
                 continue;
             };
             let line_count = if written == 0 {
@@ -1746,6 +1798,7 @@ fn prepare_zip<R: Read + Seek>(
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
         let Some(written) = copy_member_stream(m, &rel, decoders, &mut sw)? else {
+            skipped.push(skipped_entry(&rel, "binary_content"));
             continue;
         };
         let line_count = if written == 0 {
@@ -1777,6 +1830,7 @@ fn prepare_zip<R: Read + Seek>(
         source,
         members,
         member_byte_starts,
+        skipped,
     })
 }
 
@@ -1801,9 +1855,11 @@ fn prepare_tar<R: Read>(
     let mut sw = SpoolWriter::new(threshold);
     let mut members = Vec::new();
     let mut member_byte_starts = Vec::new();
+    let mut skipped = Vec::new();
 
     for entry in entries {
         if members.len() >= MAX_BUNDLE_FILES {
+            skipped.push(skipped_entry(".", "too_many_files"));
             break;
         }
         let entry = entry.map_err(|e| CoreError::Archive(format!("{kind}: {e}")))?;
@@ -1816,11 +1872,15 @@ fn prepare_tar<R: Read>(
             .to_string_lossy()
             .replace('\\', "/");
         if should_skip_rel_path(&rel, decoders) {
+            if !is_metadata_path(&rel) {
+                skipped.push(binary_ext_skip(&rel));
+            }
             continue;
         }
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
         let Some(written) = copy_member_stream(entry, &rel, decoders, &mut sw)? else {
+            skipped.push(skipped_entry(&rel, "binary_content"));
             continue;
         };
         let line_count = if written == 0 {
@@ -1852,6 +1912,7 @@ fn prepare_tar<R: Read>(
         source,
         members,
         member_byte_starts,
+        skipped,
     })
 }
 
@@ -1951,6 +2012,432 @@ pub fn pair_members(goods: &[IndexedLogFile], bad: &IndexedLogFile) -> Vec<Bundl
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Input classification: is a member a log at all, and which kind of log.
+
+/// What a file or bundle member is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputClass {
+    /// A text log: compared.
+    Log,
+    /// Script or source code: not compared.
+    Script,
+    /// Document, data or configuration (markdown, HTML, JSON / YAML / INI
+    /// without timestamps): not compared.
+    Document,
+    /// Binary content or an image: not compared.
+    Binary,
+    /// Nothing to look at.
+    Empty,
+}
+
+/// Which kind of log a text log is (best guess from its first lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogKind {
+    /// Android `logcat` (threadtime / brief / time).
+    Logcat,
+    /// Android `bugreport` / dumpstate main text.
+    Bugreport,
+    /// Linux kernel ring buffer (`dmesg`, `[   12.345678] ...`).
+    Kernel,
+    /// RFC 5424 / RFC 3164 syslog, systemd journal export.
+    Syslog,
+    /// Application log with ISO-8601 / `YYYY-MM-DD HH:MM:SS` timestamps.
+    IsoApp,
+    /// CI / build output (GitHub Actions, Jenkins, make / cargo / npm).
+    Ci,
+    /// JUnit / xUnit XML test report.
+    JunitXml,
+    /// 3GPP / modem signaling (RRC, NAS, QXDM / ELT text exports).
+    Modem3gpp,
+    /// Windows event log (decoded `.evtx`).
+    WindowsEvent,
+    /// Network capture (decoded `.pcap`).
+    Pcap,
+    /// Some other timestamped log.
+    Generic,
+    /// Text without recognizable log prefixes (plain console output).
+    PlainText,
+}
+
+impl LogKind {
+    /// Kinds that can be compared with each other. `Generic` / `PlainText`
+    /// are wildcards (unknown layouts), see [`kinds_compatible`].
+    pub fn family(self) -> &'static str {
+        match self {
+            LogKind::Logcat | LogKind::Bugreport => "android",
+            LogKind::Kernel => "kernel",
+            LogKind::Syslog => "syslog",
+            LogKind::IsoApp => "app",
+            LogKind::Ci => "ci",
+            LogKind::JunitXml => "junit",
+            LogKind::Modem3gpp => "modem",
+            LogKind::WindowsEvent => "windows",
+            LogKind::Pcap => "pcap",
+            LogKind::Generic | LogKind::PlainText => "any",
+        }
+    }
+}
+
+/// Whether two log kinds describe comparable streams.
+pub fn kinds_compatible(a: LogKind, b: LogKind) -> bool {
+    let (fa, fb) = (a.family(), b.family());
+    if fa == fb || fa == "any" || fb == "any" {
+        // A JUnit report is structured XML: only another report compares.
+        return !((fa == "junit") ^ (fb == "junit"));
+    }
+    // Application logs and CI output both often carry ISO timestamps; a CI
+    // job log is an app log with markers.
+    matches!((fa, fb), ("app", "ci") | ("ci", "app"))
+        // syslog lines frequently embed kernel messages (`kernel: ...`).
+        || matches!((fa, fb), ("syslog", "kernel") | ("kernel", "syslog"))
+}
+
+/// Result of [`classify_sample`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Classification {
+    pub class: InputClass,
+    /// Set when `class` is `Log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<LogKind>,
+    /// Short English explanation, e.g. `"python source (shebang)"`.
+    pub reason: String,
+}
+
+impl Classification {
+    fn new(class: InputClass, kind: Option<LogKind>, reason: impl Into<String>) -> Self {
+        Self {
+            class,
+            kind,
+            reason: reason.into(),
+        }
+    }
+    pub fn is_log(&self) -> bool {
+        self.class == InputClass::Log
+    }
+}
+
+const SCRIPT_EXTS: &[&str] = &[
+    "py", "sh", "bash", "zsh", "ps1", "psm1", "bat", "cmd", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+    "rs", "c", "cc", "cpp", "cxx", "h", "hpp", "java", "kt", "kts", "go", "rb", "pl", "php",
+    "swift", "m", "mm", "cs", "scala", "lua", "r", "gradle", "cmake", "mk", "groovy", "dart",
+    "vue", "sql",
+];
+const DOC_EXTS: &[&str] = &[
+    "md",
+    "markdown",
+    "rst",
+    "html",
+    "htm",
+    "css",
+    "yml",
+    "yaml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "csv",
+    "tsv",
+    "svg",
+    "plist",
+    "lock",
+    "diff",
+    "patch",
+];
+
+fn file_ext(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let mut b = base.to_ascii_lowercase();
+    for suf in [".gz", ".xz", ".bz2", ".zst"] {
+        if let Some(x) = b.strip_suffix(suf) {
+            b = x.to_owned();
+        }
+    }
+    match b.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn kind_regexes() -> &'static [(LogKind, regex::Regex)] {
+    static RES: std::sync::OnceLock<Vec<(LogKind, regex::Regex)>> = std::sync::OnceLock::new();
+    RES.get_or_init(|| {
+        let r = |s: &str| regex::Regex::new(s).expect("static regex");
+        vec![
+            // threadtime / time / brief logcat
+            (
+                LogKind::Logcat,
+                r(r"^(\d{4}-)?\d\d-\d\d \d\d:\d\d:\d\d\.\d{3,6}\s+(\d+\s+\d+\s+[VDIWEFA] |[VDIWEFA]/)"),
+            ),
+            (LogKind::Logcat, r(r"^[VDIWEFA]/[^(:]{1,80}\(\s*\d+\):")),
+            (LogKind::Kernel, r(r"^(<\d>)?\[\s*\d+\.\d{3,9}\]")),
+            (LogKind::Syslog, r(r"^<\d{1,3}>1 \d{4}-\d\d-\d\dT")),
+            (
+                LogKind::Syslog,
+                r(r"^(<\d{1,3}>)?[A-Z][a-z]{2} [ 0-3]\d \d\d:\d\d:\d\d \S+ [^\s:\[]+(\[\d+\])?:"),
+            ),
+            (LogKind::IsoApp, r(r"^\[?\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d")),
+        ]
+    })
+}
+
+fn is_ci_marker(line: &str) -> bool {
+    let t = line.trim_start();
+    // GitHub Actions prefixes each line with an ISO timestamp.
+    let t = match t.find(' ') {
+        Some(p) if p >= 20 && t.as_bytes()[..4].iter().all(u8::is_ascii_digit) => &t[p + 1..],
+        _ => t,
+    };
+    t.starts_with("##[")
+        || t.starts_with("::group::")
+        || t.starts_with("::error")
+        || t.starts_with("[Pipeline]")
+        || t.starts_with("Started by ")
+        || t.starts_with("npm ERR!")
+        || t.starts_with("make[")
+        || t.starts_with("   Compiling ")
+        || t.starts_with("    Finished ")
+        || t.starts_with("[INFO] ---")
+        || t.starts_with("> Task :")
+        || t.starts_with("Step ") && t.contains('/') && t.contains(" : ")
+        || t.starts_with("Run ") && line.contains("##[")
+}
+
+fn is_code_line(t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() {
+        return false;
+    }
+    const STARTS: &[&str] = &[
+        "def ",
+        "class ",
+        "import ",
+        "from ",
+        "#include",
+        "#define",
+        "#!/",
+        "function ",
+        "const ",
+        "let ",
+        "var ",
+        "export ",
+        "public ",
+        "private ",
+        "protected ",
+        "static ",
+        "return ",
+        "return;",
+        "fn ",
+        "pub ",
+        "use ",
+        "package ",
+        "func ",
+        "if (",
+        "if ",
+        "elif ",
+        "else",
+        "for (",
+        "for ",
+        "while ",
+        "try:",
+        "except",
+        "end",
+        "fi",
+        "done",
+        "echo ",
+        "set -",
+        "local ",
+        "#pragma",
+        "namespace ",
+        "struct ",
+        "impl ",
+        "@",
+        "//",
+        "/*",
+        "* ",
+        "*/",
+        "}",
+        "{",
+        ");",
+        "})",
+    ];
+    STARTS.iter().any(|p| t.starts_with(p))
+        || t.ends_with(';')
+        || t.ends_with('{')
+        || (t.ends_with(':') && (t.starts_with("if ") || t.starts_with("def ")))
+}
+
+fn is_doc_line(t: &str) -> bool {
+    let t = t.trim();
+    t.starts_with('#') && !t.starts_with("#0") && !t.starts_with("#1")
+        || t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with("```")
+        || t.starts_with('<') && t.ends_with('>')
+        || t.starts_with('[') && t.ends_with(']') && !t.contains(' ')
+        || t.starts_with('"') && (t.ends_with(',') || t.ends_with(':') || t.ends_with('{'))
+        || matches!(t, "{" | "}" | "[" | "]" | "}," | "],")
+        || {
+            // `key: value` / `key = value` configuration
+            let k = t.split([':', '=']).next().unwrap_or("");
+            k.len() < t.len()
+                && !k.is_empty()
+                && k.len() <= 40
+                && k.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b' '))
+        }
+}
+
+/// Classify a file / member from its name and first lines (`sample`, up to
+/// a few hundred lines). `container_kind` is the bundle container for single
+/// inputs (`evtx`, `pcap`, `journal`, ...) or empty.
+pub fn classify_sample(name: &str, container_kind: &str, sample: &[&str]) -> Classification {
+    use InputClass as C;
+    match container_kind {
+        "evtx" => return Classification::new(C::Log, Some(LogKind::WindowsEvent), "decoded evtx"),
+        "pcap" => return Classification::new(C::Log, Some(LogKind::Pcap), "decoded pcap"),
+        "journal" | "logarchive" => {
+            return Classification::new(C::Log, Some(LogKind::Syslog), "decoded system journal");
+        }
+        _ => {}
+    }
+    let ext = file_ext(name);
+    let lower = name.to_ascii_lowercase();
+    if has_binary_ext(name) {
+        return Classification::new(C::Binary, None, format!("binary file type .{ext}"));
+    }
+    let lines: Vec<&str> = sample
+        .iter()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.trim().is_empty())
+        .take(400)
+        .collect();
+    if lines.is_empty() {
+        return Classification::new(C::Empty, None, "empty");
+    }
+    // Binary content that slipped through (indexed raw): control characters.
+    let (mut ctrl, mut total) = (0usize, 0usize);
+    for l in &lines {
+        for c in l.chars().take(400) {
+            total += 1;
+            if c == '\u{fffd}' || (c.is_control() && c != '\t') {
+                ctrl += 1;
+            }
+        }
+    }
+    if total > 0 && ctrl * 10 > total {
+        return Classification::new(C::Binary, None, "binary content");
+    }
+
+    let n = lines.len();
+    let mut with_prefix = 0usize;
+    let mut kind_hits: HashMap<LogKind, usize> = HashMap::new();
+    let (mut ci, mut code, mut doc) = (0usize, 0usize, 0usize);
+    let mut bugreport = false;
+    let mut junit = false;
+    for l in &lines {
+        let p = crate::timestamp::parse_line_prefix(l);
+        if p.ts_ms.is_some() {
+            with_prefix += 1;
+        }
+        if let Some((k, _)) = kind_regexes().iter().find(|(_, re)| re.is_match(l)) {
+            *kind_hits.entry(*k).or_default() += 1;
+        }
+        if is_ci_marker(l) {
+            ci += 1;
+        }
+        if is_code_line(l) {
+            code += 1;
+        }
+        if is_doc_line(l) {
+            doc += 1;
+        }
+        if l.starts_with("== dumpstate:")
+            || l.starts_with("Bugreport format version")
+            || l.starts_with("------ ") && l.ends_with(" ------")
+        {
+            bugreport = true;
+        }
+        if l.contains("<testsuite") {
+            junit = true;
+        }
+    }
+    let ts_ratio = with_prefix as f32 / n as f32;
+    let best_kind = kind_hits
+        .iter()
+        .max_by_key(|(k, c)| (**c, std::cmp::Reverse(**k as u8)))
+        .map(|(k, c)| (*k, *c));
+
+    if junit {
+        return Classification::new(C::Log, Some(LogKind::JunitXml), "JUnit XML test report");
+    }
+    if bugreport || lower.contains("bugreport") && lower.ends_with(".txt") && ts_ratio < 0.5 {
+        return Classification::new(C::Log, Some(LogKind::Bugreport), "Android bugreport");
+    }
+    // Code / documents only when the text has few log prefixes: Python
+    // tracebacks and config dumps inside logs must stay logs.
+    let shebang = lines[0].starts_with("#!");
+    if ts_ratio < 0.2 {
+        if SCRIPT_EXTS.contains(&ext.as_str()) || shebang {
+            let why = if shebang {
+                "script (shebang)".to_owned()
+            } else {
+                format!("source code (.{ext})")
+            };
+            return Classification::new(C::Script, None, why);
+        }
+        if code * 2 >= n && code >= 5 {
+            return Classification::new(C::Script, None, "looks like source code");
+        }
+        if DOC_EXTS.contains(&ext.as_str()) || ext == "json" || ext == "xml" {
+            return Classification::new(C::Document, None, format!("document / config (.{ext})"));
+        }
+        let first = lines[0].trim_start();
+        if first.starts_with("<!DOCTYPE")
+            || first.starts_with("<html")
+            || first.starts_with("<?xml")
+        {
+            return Classification::new(C::Document, None, "markup document");
+        }
+        if doc * 10 >= n * 7 && n >= 5 && ci == 0 {
+            return Classification::new(C::Document, None, "looks like a document / config");
+        }
+    }
+    let modem = lines
+        .iter()
+        .take(200)
+        .filter(|l| crate::modem::canonicalize_3gpp_entry(l).is_some())
+        .count();
+    if modem * 5 >= n.min(200) && modem >= 3 {
+        return Classification::new(C::Log, Some(LogKind::Modem3gpp), "3GPP / modem signaling");
+    }
+    if let Some((k, c)) = best_kind
+        && c * 3 >= n
+    {
+        if k == LogKind::IsoApp && ci >= 2 {
+            return Classification::new(C::Log, Some(LogKind::Ci), "CI / build output");
+        }
+        let why = match k {
+            LogKind::Logcat => "Android logcat",
+            LogKind::Kernel => "kernel ring buffer",
+            LogKind::Syslog => "syslog",
+            LogKind::IsoApp => "ISO-timestamped application log",
+            _ => "log",
+        };
+        return Classification::new(C::Log, Some(k), why);
+    }
+    if ci >= 2 || lower.contains("job") && ci >= 1 {
+        return Classification::new(C::Log, Some(LogKind::Ci), "CI / build output");
+    }
+    if ts_ratio >= 0.3 {
+        return Classification::new(C::Log, Some(LogKind::Generic), "timestamped log");
+    }
+    Classification::new(C::Log, Some(LogKind::PlainText), "plain text output")
 }
 
 #[cfg(test)]

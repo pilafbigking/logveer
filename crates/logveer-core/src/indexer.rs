@@ -106,6 +106,7 @@ pub fn index_prepared(
     let kind = p.container_kind;
     let members = p.members;
     let boundaries = p.member_byte_starts;
+    let skipped = p.skipped;
     let mut indexed = match &p.source {
         LogSource::File(_) | LogSource::Spool(_) => {
             let disk = p.source.disk_path().expect("disk path");
@@ -146,6 +147,7 @@ pub fn index_prepared(
     };
     indexed.meta.container_kind = kind;
     indexed.meta.members = members;
+    indexed.meta.skipped_members = skipped;
     Ok(indexed)
 }
 
@@ -752,6 +754,7 @@ impl<'a> Recorder<'a> {
                 container_kind: "memory".to_owned(),
                 members: Vec::<BundleMember>::new(),
                 low_memory: self.low_memory,
+                skipped_members: Vec::new(),
             },
             source,
             entry_offsets: self.entry_offsets,

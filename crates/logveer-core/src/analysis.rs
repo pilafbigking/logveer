@@ -25,6 +25,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+mod compare;
+pub use compare::{
+    ComparabilityReport, CompareMode, GoodMemberRef, MemberInfo, Reason, SkippedInfo, StreamReport,
+    Verdict,
+};
+
 #[derive(Debug, Clone, Default)]
 pub struct AnalysisOptions {
     pub drain: DrainConfig,
@@ -214,6 +220,9 @@ pub struct Analysis {
     index_ms: u64,
     filter_stats: Vec<FilterStat>,
     guessed_app: Option<String>,
+    /// Inputs were canonicalized by a domain profile (`3gpp`).
+    canonical: bool,
+    plan: OnceLock<compare::Plan>,
 }
 
 impl Analysis {
@@ -316,6 +325,8 @@ impl Analysis {
             index_ms: t.elapsed().as_millis() as u64,
             filter_stats,
             guessed_app,
+            canonical: use_3gpp,
+            plan: OnceLock::new(),
         })
     }
 
@@ -479,13 +490,65 @@ impl Analysis {
         crate::domain::Domain::detect(ids.iter().map(|&t| self.drain.template_pattern(t)))
     }
 
+    fn plan(&self) -> &compare::Plan {
+        self.plan
+            .get_or_init(|| compare::plan(self.good(), self.bad(), self.canonical))
+    }
+
+    /// Whether the inputs can be compared, how each file / bundle member was
+    /// classified, which were skipped, and (bundles) how members were paired
+    /// into streams. [`Analysis::diff`] follows its `mode`; per-stream item
+    /// counts are filled by [`Analysis::diff_with_report`].
+    pub fn comparability(&self) -> &ComparabilityReport {
+        &self.plan().report
+    }
+
     /// Global diff. `elapsed_ms` = indexing + diff time.
+    ///
+    /// Two single logs that can be compared get the classic whole-file diff
+    /// (unchanged). Inputs judged not comparable get single-file mode (the
+    /// bad log ranked on its own), except identical inputs, whose empty diff
+    /// is the true answer ([`Analysis::diff_single_file`] ranks them anyway). Bundles with several log members are
+    /// diffed stream by stream; see [`Analysis::comparability`].
     pub fn diff(&self, cfg: &DiffConfig) -> DiffSummary {
+        self.diff_with_report(cfg).0
+    }
+
+    /// Single-file mode on request: the bad log ranked on its own (empty
+    /// baselines), whatever the comparability verdict. Not a comparison.
+    pub fn diff_single_file(&self, cfg: &DiffConfig) -> DiffSummary {
         let t = Instant::now();
-        let mut s = diff_engine::diff(self.good(), self.bad(), &self.drain, cfg);
-        s.member_pairs = bundle::pair_members(self.good(), self.bad());
+        let mut s = compare::diff_single_file(self.good(), self.bad(), &self.drain, cfg);
         s.elapsed_ms = self.index_ms + t.elapsed().as_millis() as u64;
         s
+    }
+
+    /// [`Analysis::diff`] plus the comparability report with per-stream
+    /// item counts.
+    pub fn diff_with_report(&self, cfg: &DiffConfig) -> (DiffSummary, ComparabilityReport) {
+        let t = Instant::now();
+        let plan = self.plan();
+        let mut report = plan.report.clone();
+        let mut s = match (&plan.streams, report.mode) {
+            (Some(streams), _) => compare::diff_streams(
+                self.good(),
+                self.bad(),
+                &self.drain,
+                cfg,
+                streams,
+                &mut report,
+            ),
+            (None, CompareMode::SingleFile) => {
+                compare::diff_single_file(self.good(), self.bad(), &self.drain, cfg)
+            }
+            (None, _) => {
+                let mut s = diff_engine::diff(self.good(), self.bad(), &self.drain, cfg);
+                s.member_pairs = bundle::pair_members(self.good(), self.bad());
+                s
+            }
+        };
+        s.elapsed_ms = self.index_ms + t.elapsed().as_millis() as u64;
+        (s, report)
     }
 
     fn segment_index(&self) -> &SegmentIndex {

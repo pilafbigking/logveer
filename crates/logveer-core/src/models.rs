@@ -90,6 +90,19 @@ pub struct FileIndexMeta {
     pub members: Vec<BundleMember>,
     #[serde(default)]
     pub low_memory: bool,
+    /// Bundle members left out before indexing (binary content or binary
+    /// extension), with the reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_members: Vec<SkippedMember>,
+}
+
+/// A file inside a folder or archive that was not indexed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkippedMember {
+    pub rel_path: String,
+    /// Machine-readable reason: `binary_extension`, `binary_content`,
+    /// `too_many_files`.
+    pub reason: String,
 }
 
 impl FileIndexMeta {

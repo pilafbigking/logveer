@@ -241,9 +241,10 @@ impl Server {
             domain,
             ..DiffConfig::default()
         };
-        let s = a.diff(&cfg);
+        let (s, comp) = a.diff_with_report(&cfg);
         let mut v = report::diff_report(a, &s, top, &mut sc);
         v["domain"] = json!(domain.id());
+        v["comparability"] = report::comparability_json(&comp, &mut sc);
         Ok(v)
     }
 
