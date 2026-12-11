@@ -32,6 +32,15 @@ Datasets (each skipped when its data is missing):
              are generated on demand by bench/gen_xplatform.py). Run with the
              user's one-line description as --hint, and again without
              (`xplatform_nohint`).
+  bugreport  whole-device Android bugreport pairs
+             (bench/results/bugreport-labels-2026-12-11.json): bad = an issue's
+             bugreport, good = a healthy bugreport or another issue's unrelated
+             one, mostly on another chip vendor. Run with the hint that does not
+             name the package (`bugreport`) and with the one that does
+             (`bugreport_pkg`); grouped by good_kind, platform direction
+             (good vendor -> bad vendor) and fault kind. `bugreport_crashlist`
+             is the reference rule: the first 5 FATAL EXCEPTION / Fatal signal /
+             ANR in lines of the bad log in file order, each +-CTX lines.
 
     python3 -I bench/run_region_eval.py --out bench/results/region-eval-<date>.json
 """
@@ -61,6 +70,7 @@ ISSUE_ROOT = "/Volumes/Expansion/log/issue-benchmarks"
 HUMAN = [os.path.join(BENCH, "results", f"human-labels-large-dev{s}-2026-12-10.json") for s in ("", "-2", "-3")]
 COMPAR = os.path.join(BENCH, "results", "comparability-labels-2026-12-10.json")
 XPLAT = os.path.join(BENCH, "results", "xplatform-labels-2026-12-10.json")
+BUGREPORT = os.path.join(BENCH, "results", "bugreport-labels-2026-12-11.json")
 
 CTX = 5
 LINE_CAP = 512
@@ -226,7 +236,7 @@ def table(name, s):
         return f"{name}: no cases"
     lines = [f"{name}  (n={s['cases']})", f"  {'budget':14} {'N=0':>6} {'N=5':>6} {'N=20':>6} {'med bytes':>10}"]
     order = [f"K{k}_B{B0}" for k in KS] + [f"K{K0}_B{b}" for b in BS if b != B0]
-    for key in order:
+    for key in [k for k in order if k in s] or [k for k in s if k.startswith("K")]:
         x = s[key]
         lines.append(f"  {key:14} {x['N0']:6.1f} {x['N5']:6.1f} {x['N20']:6.1f} {x['median_bytes']:10.0f}")
     return "\n".join(lines)
@@ -234,7 +244,7 @@ def table(name, s):
 
 def evaluate(case, source):
     """case: key, good (path or list), bad, truth (set of bad lines), extra args."""
-    row = {k: case[k] for k in case if k in ("key", "group", "synthetic")}
+    row = {k: case[k] for k in case if k in ("key", "group", "groups", "synthetic", "relocated", "lost")}
     row["truth_lines"] = len(case["truth"])
     if not case["truth"]:
         row["skip"] = "no truth"
@@ -400,6 +410,86 @@ def xplat_cases(tmp, regen):
     return cases
 
 
+CRASH_LIST = re.compile(r"FATAL EXCEPTION: |Fatal signal \d+ |\bANR in ")
+
+
+def line_hash(text):
+    """Anchor for a labelled line without storing its text."""
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def relocate(bad, fault):
+    """Fault ranges in the current numbering. Each range stores the hash of its
+    first line; if Logveer's bundle numbering changed (e.g. a different split of
+    the bugreport text), the range moves to the nearest line with that hash.
+    Returns (ranges, moved, lost)."""
+    out, moved, lost, full = [], 0, 0, None
+    for f in fault:
+        s, e, h = f["lines"][0], f["lines"][1], f.get("sha1")
+        if not h or line_hash(view(bad, s, 1).get(s, "")) == h:
+            out.append((s, e))
+            continue
+        if full is None:
+            full = collections.defaultdict(list)
+            for n, t in view(bad, 1, 100000000).items():
+                full[line_hash(t)].append(n)
+        cand = full.get(h)
+        if not cand:
+            lost += 1
+            continue
+        n = min(cand, key=lambda x: abs(x - s))
+        out.append((n, n + e - s))
+        moved += 1
+    return out, moved, lost
+
+
+def bugreport_cases(with_pkg):
+    if not (os.path.exists(BUGREPORT) and os.path.isdir(ISSUE_ROOT)):
+        return []
+    cases = []
+    for p in json.load(open(BUGREPORT))["pairs"]:
+        bad = os.path.join(ISSUE_ROOT, p["bad"])
+        good = p["good"] if os.path.isabs(p["good"]) else os.path.join(ISSUE_ROOT, p["good"])
+        if not (os.path.exists(bad) and os.path.exists(good)):
+            continue
+        hint = p["hint_with_package"] if with_pkg else p["hint"]
+        cases.append({"key": p["key"], "good": good, "bad": bad, "fault": p["fault"],
+                      "extra": ["--hint", hint],
+                      "groups": {"good_kind": p["good_kind"], "direction": p["direction"],
+                                 "fault": p["fault_kind"]}})
+    return cases
+
+
+def bugreport_truth(case):
+    spans, moved, lost = relocate(case["bad"], case["fault"])
+    case["relocated"], case["lost"] = moved, lost
+    return ranges(spans)
+
+
+def crashlist_case(case, k=K0):
+    """Reference rule: first k crash-list lines of the bad log, +-CTX each."""
+    case["truth"] = bugreport_truth(case)
+    row = {"key": case["key"], "groups": case["groups"], "truth_lines": len(case["truth"])}
+    p = subprocess.Popen([BIN, "view", case["bad"], "--from", "1", "--limit", "100000000"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+    hits = []
+    for ln in p.stdout:
+        m = VIEW_LINE.match(ln)
+        if m and CRASH_LIST.search(m.group(2)):
+            hits.append(int(m.group(1)))
+    p.wait()
+    lines = sorted({n for a in hits[:k] for n in range(max(1, a - CTX), a + CTX + 1)})
+    shown = {}
+    for a in hits[:k]:
+        shown.update(view(case["bad"], max(1, a - CTX), 2 * CTX + 1))
+    used = sum(min(LINE_CAP, len(t.encode()) + 1) for t in shown.values())
+    row["crash_list_size"] = len(hits)
+    row["relocated"], row["lost"] = case["relocated"], case["lost"]
+    row["in_list"] = covered(sorted(hits), case["truth"], 0)
+    row["score"] = {f"K{k}_B0": {"bytes": used, **{f"N{N}": covered(lines, case["truth"], N) for N in NS}}}
+    return row
+
+
 # ---------------------------------------------------------------- main
 
 def run_all(cases, source, jobs, prep=None):
@@ -438,6 +528,11 @@ def main():
             for c in xp:
                 c["extra"] = [x for i, x in enumerate(c.get("extra", [])) if x != "--hint" and (i == 0 or c["extra"][i - 1] != "--hint")]
             rows_all["xplatform_nohint"] = run_all(xp, a.source, a.jobs)
+        if "bugreport" in want:
+            rows_all["bugreport"] = run_all(bugreport_cases(False), a.source, a.jobs, prep=bugreport_truth)
+            rows_all["bugreport_pkg"] = run_all(bugreport_cases(True), a.source, a.jobs, prep=bugreport_truth)
+            with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+                rows_all["bugreport_crashlist"] = list(ex.map(crashlist_case, bugreport_cases(False)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     summ = {}
@@ -448,9 +543,15 @@ def main():
         groups = sorted({r.get("group") for r in rows if r.get("group")})
         if len(groups) > 1 or name.startswith(("issues", "xplatform")):
             summ[name]["by_group"] = {g: summarize([r for r in rows if r.get("group") == g]) for g in groups}
+        dims = sorted({d for r in rows for d in r.get("groups") or {}})
+        if dims:
+            summ[name]["by_group"] = {f"{d}={g}": summarize([r for r in rows if (r.get("groups") or {}).get(d) == g])
+                                      for d in dims for g in sorted({(r.get("groups") or {}).get(d) for r in rows})}
+        if name.endswith("crashlist"):
+            summ[name]["in_list"] = sum(1 for r in rows if r.get("in_list"))
     for name, s in summ.items():
         print(table(name, s))
-        print(f"  errors {s['errors']}  skipped (no truth) {s['skipped']}")
+        print(f"  errors {s['errors']}  skipped (no truth) {s['skipped']}" + (f"  fault in full crash list {s['in_list']}" if "in_list" in s else ""))
         for g, gs in (s.get("by_group") or {}).items():
             print(table(f"  {name}/{g}", gs))
         print()
