@@ -6,6 +6,7 @@
 //! file is `n_good`. [`FileRef`] converts between the user-facing
 //! (side, index) form and that absolute index.
 
+use crate::bugreport;
 use crate::bundle::{self, PreparedInput};
 use crate::decoder::DecoderRule;
 use crate::diff_engine::{self, DiffConfig};
@@ -122,15 +123,22 @@ impl Input {
         decoders: &[DecoderRule],
         assigner: &mut dyn crate::TemplateAssigner,
     ) -> Result<IndexedLogFile> {
-        match self {
+        let prepared = |prep: PreparedInput, assigner: &mut dyn crate::TemplateAssigner| {
+            let collected = prep.bugreport.clone();
+            let mut f = indexer::index_prepared(prep, o, assigner)?;
+            bugreport::annotate(&mut f, &collected);
+            Ok::<_, CoreError>(f)
+        };
+        let mut f = match self {
             Input::Path(p) => {
-                let prep = bundle::prepare_path_with_decoders(&p, decoders)?;
-                indexer::index_prepared(prep, o, assigner)
+                return prepared(bundle::prepare_path_with_decoders(&p, decoders)?, assigner);
             }
-            Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, assigner),
-            Input::Shared { name, bytes } => indexer::index_shared(&name, bytes, o, assigner),
-            Input::Prepared(p) => indexer::index_prepared(p, o, assigner),
-        }
+            Input::Prepared(p) => return prepared(p, assigner),
+            Input::Bytes { name, bytes } => indexer::index_bytes(&name, bytes, o, assigner)?,
+            Input::Shared { name, bytes } => indexer::index_shared(&name, bytes, o, assigner)?,
+        };
+        bugreport::annotate(&mut f, &Default::default());
+        Ok(f)
     }
 }
 
@@ -311,7 +319,9 @@ impl Analysis {
                     progress: None, // the bytes were counted in pass 1
                     ..opt(i)
                 };
-                let (f, stat) = index_filtered(full, &filter, &o, &mut drain)?;
+                let info = full.meta.bugreport.clone();
+                let (mut f, stat) = index_filtered(full, &filter, &o, &mut drain)?;
+                f.meta.bugreport = info;
                 filter_stats.push(stat);
                 files.push(f);
             }

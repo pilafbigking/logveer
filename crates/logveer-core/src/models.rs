@@ -94,6 +94,10 @@ pub struct FileIndexMeta {
     /// extension), with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_members: Vec<SkippedMember>,
+    /// Android bugreport facts (device, capture time, member roles) when the
+    /// input is one; see [`crate::bugreport`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bugreport: Option<Box<crate::bugreport::BugreportInfo>>,
 }
 
 /// A file inside a folder or archive that was not indexed.

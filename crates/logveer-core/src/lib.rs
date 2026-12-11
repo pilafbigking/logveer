@@ -7,6 +7,7 @@
 
 pub mod activation;
 pub mod analysis;
+pub mod bugreport;
 pub mod bundle;
 pub mod clues;
 pub mod decoder;
