@@ -288,6 +288,22 @@ regex!(
 regex!(re_am_died, r"^\[\d+,(\d+),([^,\]]+)");
 regex!(re_lmk, r"Kill(?:ing)? '([^']+)' \((\d+)\)");
 regex!(
+    re_subject,
+    r"^\s*Subject: (.*\bInput dispatching timed out\b.*)"
+);
+regex!(
+    re_subject_app,
+    r"\b([A-Za-z][\w]*(?:\.[\w]+)+)(?::[\w.]+)?/"
+);
+regex!(
+    re_win_death,
+    r"WIN DEATH: Window\{\S+ u\d+ ([A-Za-z][\w]*(?:\.[\w]+)+)(?::[\w.]+)?/"
+);
+regex!(
+    re_kill_stop,
+    r"Killing (\d+):([A-Za-z][\w]*(?:\.[\w]+)+)(?::[\w.]+)?/\S+ \(adj -?\d+\): (stop \S+ due to .*)"
+);
+regex!(
     re_system,
     r"WATCHDOG KILLING SYSTEM PROCESS|FATAL EXCEPTION IN SYSTEM PROCESS|Kernel panic|kernel BUG at|Unable to handle kernel|DeadSystemException"
 );
@@ -310,11 +326,23 @@ const PATTERN_TRIGGERS: &[&str] = &[
     "lowmemorykiller",
     "am_crash",
     "am_anr",
+    "Input dispatching timed out",
 ];
 
 /// Frequent and rarely decisive (every process exit, every kill): kept
 /// apart so they cannot crowd out crashes.
-const MINOR_TRIGGERS: &[&str] = &["am_proc_died", "lmkd", "Kill '"];
+const MINOR_TRIGGERS: &[&str] = &[
+    "am_proc_died",
+    "lmkd",
+    "Kill '",
+    "WIN DEATH: Window{",
+    "): stop ",
+];
+
+/// Signatures of process deaths seen only in system lines about the app
+/// (window death, a kill to stop a package): kept for the target app only.
+const SIG_WIN_DEATH: &str = "win_death";
+const SIG_KILLED: &str = "killed";
 
 fn mask(s: &str) -> String {
     let m = re_mask().replace_all(s, "#");
@@ -370,37 +398,30 @@ fn re_trigger() -> &'static regex::bytes::Regex {
     })
 }
 
-/// Entries whose raw text contains a trigger word. A literal scan of the
-/// bytes: Drain templates cannot be trusted here (`FATAL EXCEPTION: main`
-/// may share a template with any other line of the same shape).
-fn candidates(f: &IndexedLogFile) -> Result<Vec<usize>> {
+/// Call `on_match(offset, bytes)` for every match of `re` in the text of
+/// the file's entries (a literal scan of the source bytes, in chunks).
+fn scan_bytes(
+    f: &IndexedLogFile,
+    re: &regex::bytes::Regex,
+    mut on_match: impl FnMut(u64, &[u8]),
+) -> Result<()> {
     use std::io::Read;
     let offs = &f.entry_offsets;
     let Some(&(last_off, last_len)) = offs.last() else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let (base, end) = (offs[0].0, last_off + u64::from(last_len));
-    let mut major: Vec<usize> = Vec::new();
-    let mut minor: Vec<usize> = Vec::new();
-    let mut on_match = |pos: u64, word: &[u8]| {
-        let e = offs.partition_point(|o| o.0 <= pos).saturating_sub(1);
-        let is_minor = MINOR_TRIGGERS.iter().any(|t| t.as_bytes() == word);
-        let v = if is_minor { &mut minor } else { &mut major };
-        if v.last() != Some(&e) {
-            v.push(e);
-        }
-    };
     match &f.source {
         crate::models::LogSource::Memory(b) => {
             let s = (base as usize).min(b.len());
             let e = (end as usize).min(b.len());
-            for m in re_trigger().find_iter(&b[s..e]) {
+            for m in re.find_iter(&b[s..e]) {
                 on_match(base + m.start() as u64, m.as_bytes());
             }
         }
         src => {
             let Some(path) = src.disk_path() else {
-                return Ok(Vec::new());
+                return Ok(());
             };
             let mut file = std::fs::File::open(path)?;
             if base > 0 {
@@ -408,7 +429,7 @@ fn candidates(f: &IndexedLogFile) -> Result<Vec<usize>> {
                 file.seek(SeekFrom::Start(base))?;
             }
             const CHUNK: usize = 8 << 20;
-            const KEEP: usize = 64;
+            const KEEP: usize = 256;
             let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + KEEP);
             let mut buf_start = base;
             let mut read_to = base;
@@ -423,7 +444,7 @@ fn candidates(f: &IndexedLogFile) -> Result<Vec<usize>> {
                 read_to += n as u64;
                 // Matches starting in the carried-over tail were seen
                 // already unless they cross into the new bytes.
-                for m in re_trigger().find_iter(&buf) {
+                for m in re.find_iter(&buf) {
                     if buf_start + (m.end() as u64) > read_to - n as u64 {
                         on_match(buf_start + m.start() as u64, m.as_bytes());
                     }
@@ -435,6 +456,24 @@ fn candidates(f: &IndexedLogFile) -> Result<Vec<usize>> {
             }
         }
     }
+    Ok(())
+}
+
+/// Entries whose raw text contains a trigger word. A literal scan of the
+/// bytes: Drain templates cannot be trusted here (`FATAL EXCEPTION: main`
+/// may share a template with any other line of the same shape).
+fn candidates(f: &IndexedLogFile) -> Result<Vec<usize>> {
+    let offs = &f.entry_offsets;
+    let mut major: Vec<usize> = Vec::new();
+    let mut minor: Vec<usize> = Vec::new();
+    scan_bytes(f, re_trigger(), |pos, word| {
+        let e = offs.partition_point(|o| o.0 <= pos).saturating_sub(1);
+        let is_minor = MINOR_TRIGGERS.iter().any(|t| t.as_bytes() == word);
+        let v = if is_minor { &mut minor } else { &mut major };
+        if v.last() != Some(&e) {
+            v.push(e);
+        }
+    })?;
     // Too many: timestamped log lines first (dump sections without time,
     // such as dropbox copies, repeat old crashes by the thousand), then the
     // last ones (old history comes first in most dumps).
@@ -467,9 +506,36 @@ fn detect(f: &IndexedLogFile) -> Result<Vec<Occ>> {
     let mut occs: Vec<Occ> = Vec::new();
     let mut last_java_entry = None;
     for &e in &cands {
-        let Some(first) = read_lines(f, e, e + 1)?.into_iter().next() else {
+        let ls = read_lines(f, e, e + 1)?;
+        let Some(first) = ls.first().cloned() else {
             continue;
         };
+        // `Subject:` line of an ANR trace file (`data/anr/anr_*`); lines
+        // without time there are merged into one entry, so look at all.
+        if let Some((l, subject)) = ls.iter().find_map(|l| {
+            re_subject()
+                .captures(l.msg())
+                .map(|c| (l, c[1].trim().to_owned()))
+        }) {
+            if let Some(name) = re_subject_app()
+                .captures(&subject)
+                .map(|a| a[1].to_owned())
+                .filter(|n| package_like(n))
+            {
+                occs.push(Occ {
+                    kind: IncidentKind::Anr,
+                    process: Some(name.clone()),
+                    pid: l.pid,
+                    ts: l.ts,
+                    entry: e,
+                    line_no: l.line_no,
+                    sig: mask(&subject),
+                    headline: format!("ANR in {name}: {subject}"),
+                    dead_system: false,
+                });
+            }
+            continue;
+        }
         let msg = first.msg().to_owned();
         let tag = first.tag.as_deref().unwrap_or("");
         let base = |kind, process: Option<String>, pid, sig: String, headline: String| Occ {
@@ -613,6 +679,24 @@ fn detect(f: &IndexedLogFile) -> Result<Vec<Occ>> {
                 pid,
                 mask(&reason),
                 head,
+            ));
+        } else if let Some(c) = re_win_death().captures(&msg) {
+            let name = c[1].to_owned();
+            occs.push(base(
+                IncidentKind::ProcessDied,
+                Some(name.clone()),
+                None,
+                SIG_WIN_DEATH.into(),
+                format!("window died: {name}"),
+            ));
+        } else if let Some(c) = re_kill_stop().captures(&msg) {
+            let name = c[2].to_owned();
+            occs.push(base(
+                IncidentKind::ProcessDied,
+                Some(name.clone()),
+                c[1].parse().ok(),
+                SIG_KILLED.into(),
+                format!("process killed: {name} ({})", c[3].trim()),
             ));
         } else if tag == "am_anr" {
             if let Some(c) = re_am_anr().captures(msg.trim()) {
@@ -917,6 +1001,35 @@ fn foreground_app(f: &IndexedLogFile, drain: &Drain) -> Result<Option<String>> {
 
 const NOT_TARGETS: &[&str] = &["system_server", "com.android.systemui", "android"];
 
+/// System processes shared by many apps (`com.google.process.gapps`,
+/// `android.process.media`) or the system itself: never the app a report
+/// is about.
+fn shared_process(p: &str) -> bool {
+    let p = p.split(':').next().unwrap_or(p);
+    NOT_TARGETS.contains(&p) || p.starts_with("android.process.") || p.contains(".process.")
+}
+
+/// Which of `names` (lower case) occur anywhere in the file's text, ignoring
+/// case: lower-cased name → its first spelling in the log.
+fn names_in_log(f: &IndexedLogFile, names: &[String]) -> Result<HashMap<String, String>> {
+    let mut found = HashMap::new();
+    if names.is_empty() {
+        return Ok(found);
+    }
+    let alts: Vec<String> = names.iter().map(|n| regex::escape(n)).collect();
+    let re = regex::bytes::RegexBuilder::new(&alts.join("|"))
+        .case_insensitive(true)
+        .build()
+        .map_err(|e| crate::error::CoreError::InvalidArgument(e.to_string()))?;
+    scan_bytes(f, &re, |_, m| {
+        if found.len() < names.len() {
+            let m = String::from_utf8_lossy(m).into_owned();
+            found.entry(m.to_ascii_lowercase()).or_insert(m);
+        }
+    })?;
+    Ok(found)
+}
+
 /// Find the incidents of the failing log, the target app and their order.
 pub fn scan(an: &Analysis, opts: &IncidentOptions) -> Result<IncidentScan> {
     let bad = an.bad();
@@ -954,12 +1067,27 @@ pub fn scan(an: &Analysis, opts: &IncidentOptions) -> Result<IncidentScan> {
         && let Some(h) = hint
         && !h.description.trim().is_empty()
     {
+        // A package written in the description that the log knows of.
+        let named: Vec<String> = hint::packages_in(&h.description)
+            .into_iter()
+            .filter(|p| !shared_process(p))
+            .collect();
+        let found = names_in_log(bad, &named)?;
+        target = named.iter().find_map(|p| found.get(p)).map(|p| TargetApp {
+            package: p.clone(),
+            source: TargetSource::Description,
+        });
+    }
+    if target.is_none()
+        && let Some(h) = hint
+        && !h.description.trim().is_empty()
+    {
         let mut best: Option<(u8, usize, String)> = None;
         for inc in &incs {
             let Some(p) = inc.process.as_deref() else {
                 continue;
             };
-            if !package_like(p) || inc.kind == IncidentKind::SystemRestart {
+            if !package_like(p) || inc.kind == IncidentKind::SystemRestart || shared_process(p) {
                 continue;
             }
             let s = hint::app_named_in(&h.description, p);
@@ -985,7 +1113,7 @@ pub fn scan(an: &Analysis, opts: &IncidentOptions) -> Result<IncidentScan> {
             .filter(|i| {
                 i.process
                     .as_deref()
-                    .is_some_and(|p| package_like(p) && !NOT_TARGETS.contains(&p))
+                    .is_some_and(|p| package_like(p) && !shared_process(p))
             })
             .filter_map(|i| Some((i, i.time_ms?)))
             .max_by_key(|(i, t)| match hint_ms {
@@ -1082,6 +1210,9 @@ pub fn scan(an: &Analysis, opts: &IncidentOptions) -> Result<IncidentScan> {
         }
         inc.score = s;
     }
+    // Window deaths and kills seen only in system lines matter for the
+    // target app alone.
+    incs.retain(|i| i.target || (i.sig != SIG_WIN_DEATH && i.sig != SIG_KILLED));
     incs.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)

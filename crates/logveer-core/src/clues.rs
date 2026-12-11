@@ -335,6 +335,9 @@ struct Point {
     entry: usize,
     src: Src,
     w: f32,
+    /// The difference's first line in the bad log (its anchor, the line a
+    /// ranked difference list points at).
+    anchor: bool,
 }
 
 #[derive(Debug)]
@@ -344,13 +347,33 @@ struct Cluster {
     points: Vec<Point>,
     score: f32,
     hint_reasons: Vec<ClueReason>,
+    /// Inside an incident of another app than the target (pushed down).
+    other_app: bool,
 }
 
 impl Cluster {
     fn srcs(&self) -> HashSet<Src> {
         self.points.iter().map(|p| p.src).collect()
     }
+
+    /// Ranks of the differences whose first bad line is here.
+    fn anchors(&self) -> HashSet<usize> {
+        self.points
+            .iter()
+            .filter(|p| p.anchor)
+            .filter_map(|p| match p.src {
+                Src::Item(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
 }
+
+/// Differences ranked this high keep a region of their own (where their
+/// first bad line is) and their anchor lines in it.
+const ANCHOR_RANKS: usize = 5;
+/// Anchors of differences ranked this high are always shown in their region.
+const SHOWN_ANCHOR_RANKS: usize = 10;
 
 fn rank_weight(rank: usize) -> f32 {
     1.0 / (1.0 + 0.35 * rank as f32)
@@ -405,8 +428,16 @@ pub fn build_with(
     for &i in &shown_inc {
         let inc = &scan.incidents[i];
         let ex = incidents::excerpt(bad, inc, target.as_ref().map(|t| t.package.as_str()))?;
-        inc_spans.push((ex.first_entry, ex.end_entry.saturating_sub(1)));
-        inc_spans.extend(inc.entries.iter().map(|&e| (e, e + 30)));
+        if matches!(
+            inc.kind,
+            IncidentKind::ProcessDied | IncidentKind::LowMemoryKill
+        ) {
+            // A bare death line: its context is a guess, keep the
+            // differences around it as regions of their own.
+        } else {
+            inc_spans.push((ex.first_entry, ex.end_entry.saturating_sub(1)));
+            inc_spans.extend(inc.entries.iter().map(|&e| (e, e + 30)));
+        }
         inc_regions.push(incident_region(an, inc, ex, hint.as_ref()));
     }
     // Spans of incidents not shown, about other apps: differences there
@@ -450,6 +481,7 @@ pub fn build_with(
                         entry: e,
                         src: Src::Item(rank),
                         w,
+                        anchor: t.first_bad_entry == Some(e),
                     });
                 }
             }
@@ -478,6 +510,7 @@ pub fn build_with(
                 entry: e,
                 src: Src::Missing(rank),
                 w: rank_weight(rank) * 0.6,
+                anchor: false,
             });
         }
     }
@@ -487,6 +520,7 @@ pub fn build_with(
                 entry: tm.bad_entry_pair.1,
                 src: Src::Timing(k),
                 w: rank_weight(4 + 2 * k),
+                anchor: false,
             });
         }
     }
@@ -506,6 +540,7 @@ pub fn build_with(
                 points: vec![p],
                 score: 0.0,
                 hint_reasons: Vec::new(),
+                other_app: false,
             }),
         }
     }
@@ -551,6 +586,7 @@ pub fn build_with(
         for c in &mut clusters {
             if overlaps(c, &other_spans) {
                 c.score *= 0.4;
+                c.other_app = true;
             }
         }
     }
@@ -914,7 +950,12 @@ fn member_idx(f: &IndexedLogFile, entry: usize) -> Option<usize> {
 
 /// Greedy pick: best adjusted score first, pushing down regions that
 /// repeat shown differences, sit next to a picked region or crowd one
-/// bundle member.
+/// bundle member. Then each of the top [`ANCHOR_RANKS`]
+/// differences whose anchor is in no picked region gets that region (unless
+/// it lies in another app's incident), in place of the weakest pick that
+/// holds no anchor of the top [`SHOWN_ANCHOR_RANKS`] and no match with the
+/// problem description (a region of the next ranks is often the fault
+/// itself, while the top ones repeat a noisy line family).
 fn pick_diverse(
     bad: &IndexedLogFile,
     clusters: &[Cluster],
@@ -926,6 +967,7 @@ fn pick_diverse(
     let mut members: HashMap<usize, usize> = HashMap::new();
     let near = 2 * (opts.context_lines + opts.merge_gap);
     let srcs: Vec<HashSet<Src>> = clusters.iter().map(Cluster::srcs).collect();
+    let anchors: Vec<HashSet<usize>> = clusters.iter().map(Cluster::anchors).collect();
     let mids: Vec<Option<usize>> = clusters.iter().map(|c| member_idx(bad, c.first)).collect();
     while picked.len() < limit {
         let mut best: Option<(usize, f32)> = None;
@@ -970,6 +1012,26 @@ fn pick_diverse(
             *members.entry(m).or_insert(0) += 1;
         }
     }
+    // The top differences' own regions.
+    let keeps = |i: usize| {
+        anchors[i].iter().any(|&r| r < SHOWN_ANCHOR_RANKS) || !clusters[i].hint_reasons.is_empty()
+    };
+    for r in 0..ANCHOR_RANKS {
+        if picked.iter().any(|&p| anchors[p].contains(&r)) {
+            continue;
+        }
+        let Some(i) =
+            (0..clusters.len()).find(|&i| anchors[i].contains(&r) && !clusters[i].other_app)
+        else {
+            continue;
+        };
+        if picked.len() < limit {
+            picked.push(i);
+        } else if let Some(k) = (0..picked.len()).rev().find(|&k| !keeps(picked[k])) {
+            picked.remove(k);
+            picked.push(i);
+        }
+    }
     picked
 }
 
@@ -995,6 +1057,8 @@ struct Ent {
     w: f32,
     /// That difference.
     src: Option<Src>,
+    /// Best rank of a difference whose first bad line this is.
+    anchor: Option<usize>,
 }
 
 /// A region at full detail.
@@ -1024,6 +1088,7 @@ fn ents_of(f: &IndexedLogFile, start: usize, end: usize) -> Result<Vec<Ent>> {
                 .collect(),
             w: 0.0,
             src: None,
+            anchor: None,
         })
         .collect())
 }
@@ -1044,6 +1109,10 @@ fn detail(
         if p.w > e.w {
             e.w = p.w;
             e.src = Some(p.src);
+        }
+        // Anchors in another app's incident are not worth room.
+        if let (true, false, Src::Item(r)) = (p.anchor, c.other_app, p.src) {
+            e.anchor = Some(e.anchor.map_or(r, |a| a.min(r)));
         }
     }
 
@@ -1465,26 +1534,40 @@ fn shape(r: &FullRegion, rank: usize, lvl: Level) -> ClueRegion {
     out
 }
 
-/// Pick entries to show: the strongest differing entries (at most
-/// `lvl.core`), small holes between them, and `lvl.ctx` entries around.
-/// `all` shows every entry given (good side).
+/// Pick entries to show: first the anchors of the region's top-ranked
+/// differences (their first bad lines, with a line or two around them when
+/// the level has context), then the strongest other differing entries (at
+/// most `lvl.core` in all), small holes between them, and `lvl.ctx`
+/// entries around. `all` shows every entry given (good side).
 fn shape_ents(ents: &[Ent], lvl: Level, all: Option<()>) -> Vec<ClueLine> {
     let mut keep = vec![all.is_some(); ents.len()];
     if all.is_none() {
-        // First occurrence of each difference (strongest first), then the
-        // other occurrences: a region shows all its differences before it
-        // repeats one.
-        let mut marked: Vec<usize> = (0..ents.len()).filter(|&i| ents[i].w > 0.0).collect();
-        let mut seen = HashSet::new();
+        let mut anchors: Vec<usize> = (0..ents.len())
+            .filter(|&i| ents[i].anchor.is_some_and(|r| r < SHOWN_ANCHOR_RANKS))
+            .collect();
+        anchors.sort_by_key(|&i| (ents[i].anchor, i));
+        // Then the first occurrence of each other difference (strongest
+        // first), then the other occurrences: a region shows all its
+        // differences before it repeats one.
+        let mut seen: HashSet<Option<Src>> = anchors.iter().map(|&i| ents[i].src).collect();
+        let others: Vec<usize> = (0..ents.len())
+            .filter(|&i| ents[i].w > 0.0 && !anchors.contains(&i))
+            .collect();
         let (mut firsts, mut rest): (Vec<usize>, Vec<usize>) =
-            marked.iter().partition(|&&i| seen.insert(ents[i].src));
+            others.iter().partition(|&&i| seen.insert(ents[i].src));
         let by_w = |v: &mut Vec<usize>| {
             v.sort_by(|&a, &b| ents[b].w.total_cmp(&ents[a].w).then(a.cmp(&b)))
         };
         by_w(&mut firsts);
         by_w(&mut rest);
-        marked = firsts.into_iter().chain(rest).collect();
-        marked.truncate(lvl.core.max(1));
+        let room = lvl.core.max(1).saturating_sub(anchors.len());
+        let mut marked: Vec<usize> = firsts.into_iter().chain(rest).take(room).collect();
+        let pad = lvl.ctx.min(2);
+        for &i in &anchors {
+            let hi = (i + pad + 1).min(ents.len());
+            keep[i.saturating_sub(pad)..hi].fill(true);
+        }
+        marked.extend(anchors);
         marked.sort_unstable();
         let (Some(&lo), Some(&hi)) = (marked.first(), marked.last()) else {
             return Vec::new();
@@ -2235,6 +2318,81 @@ mod tests {
             &AnalysisOptions::default(),
         )
         .unwrap()
+    }
+
+    fn ent(line_no: usize, w: f32, src: Option<Src>, anchor: Option<usize>) -> Ent {
+        Ent {
+            line_no,
+            lines: vec![format!("line {line_no}")],
+            w,
+            src,
+            anchor,
+        }
+    }
+
+    #[test]
+    fn anchor_lines_are_always_shown() {
+        // 30 entries: strong repeats of difference 0 everywhere, and the
+        // first bad lines of differences 1 and 3 (weaker) at 7 and 22.
+        let mut ents: Vec<Ent> = (0..30)
+            .map(|i| {
+                if i % 3 == 0 {
+                    ent(100 + i, 1.0, Some(Src::Item(0)), None)
+                } else {
+                    ent(100 + i, 0.0, None, None)
+                }
+            })
+            .collect();
+        ents[7] = ent(107, 0.4, Some(Src::Item(1)), Some(1));
+        ents[22] = ent(122, 0.3, Some(Src::Item(3)), Some(3));
+        for lvl in LEVELS {
+            let lines = shape_ents(&ents, lvl, None);
+            let shown = |n: usize| lines.iter().any(|l| l.line_no == n);
+            assert!(shown(107) && shown(122), "{lvl:?}");
+            if lvl.ctx >= 1 {
+                assert!(
+                    shown(106) && shown(108) && shown(121) && shown(123),
+                    "{lvl:?}"
+                );
+            }
+        }
+        // At the tightest level the anchors take the room before repeats.
+        let lines = shape_ents(&ents, LEVELS[LEVELS.len() - 1], None);
+        let marked: Vec<usize> = lines
+            .iter()
+            .filter(|l| l.marked)
+            .map(|l| l.line_no)
+            .collect();
+        assert_eq!(marked, vec![107, 122]);
+    }
+
+    #[test]
+    fn first_bad_line_of_a_top_difference_gets_a_region() {
+        // Difference A first appears alone early, then again next to B;
+        // the region at A's first line must still be picked.
+        let mut g = Vec::new();
+        let mut b = Vec::new();
+        for i in 0..400 {
+            g.push(format!("worker {} step {i} ok", i % 4));
+            b.push(g[i].clone());
+        }
+        b[50] = "cache shard lost peer 7 during resync".into();
+        b[300] = "cache shard lost peer 9 during resync".into();
+        b[302] = "scheduler gave up retrying the queue".into();
+        let an = analysis(&log(&g), &log(&b));
+        let d = an.diff(&DiffConfig::default());
+        let p = build(&an, &d, &ClueOptions::default()).unwrap();
+        let covered = |n: usize| {
+            p.regions
+                .iter()
+                .any(|r| r.shown_ranges.iter().any(|&(s, e)| s <= n && n <= e))
+        };
+        for it in d.items.iter().take(ANCHOR_RANKS) {
+            if let Some(e) = it.template.first_bad_entry {
+                assert!(covered(an.bad().line_no(e)), "{}", p.markdown);
+            }
+        }
+        assert!(covered(51), "{}", p.markdown);
     }
 
     #[test]
