@@ -125,6 +125,21 @@ def bug_cases(n):
     return out[:n]
 
 
+LARGE = os.path.join(R.BENCH, "results", "large-ab-labels-2026-12-11.json")
+
+
+def large_cases():
+    """300 MB - 2 GB pairs from `make_large_pairs.py`: plain logcat, raw line numbers."""
+    d = json.load(open(LARGE))
+    out = []
+    for p in d["pairs"]:
+        out.append({"key": p["key"], "good": os.path.join(d["root"], p["good"]["path"]),
+                    "bad": os.path.join(d["root"], p["bad"]["path"]), "truth": p["fault_lines"],
+                    "desc": SYMPTOM[p["scenario"]] + PKG_NOTE, "set": "large", "group": p["group"],
+                    "link": True})
+    return out
+
+
 def issue_desc(case):
     try:
         meta = json.load(open(os.path.join(case["dir"], "issue.json"), encoding="utf-8"))
@@ -153,6 +168,10 @@ def workdir(case, base):
             os.symlink(src, os.path.join(d, name))
     for name, src in (("good.log", case["good"]), ("bad.log", case["bad"])):
         dst = os.path.join(d, name)
+        if case.get("link"):
+            if not os.path.lexists(dst):
+                os.symlink(src, dst)
+            continue
         if not os.path.exists(dst):
             # `logveer view` numbering = the numbering the truth uses (archives, CRLF)
             with open(dst, "w", encoding="utf-8") as o:
@@ -257,7 +276,9 @@ def main():
             cases += dual_cases(tmp, a.per_scenario, False)
         if "bugreport" in a.sets.split(","):
             cases += bug_cases(a.bugreports)
-        if "issues" in a.sets:
+        if "large" in a.sets.split(","):
+            cases += large_cases()
+        if "issues" in a.sets.split(","):
             cases += issue_cases()
         cases = [c for c in cases if c["truth"]]
         if a.groups:

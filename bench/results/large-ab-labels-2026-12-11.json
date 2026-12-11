@@ -1,0 +1,292 @@
+{
+ "description": "Semi-synthetic: every line is a real line from the two test phones, but the volume is not.\nEach pair embeds one dual-phone recording (whole-device logcat around one run of the test\napp, `dualphone` set) at a random point inside background logcat. The background is cut\nfrom the other dual-phone recordings and the bugreports' SYSTEM/EVENT logs of the same\nphone, in runs of 2,000 consecutive lines, test-app lines removed, shuffled and repeated\nuntil the target size, and retimed so timestamps stay monotonic (original gaps kept,\ncapped at 2 s). Good and bad get independent background draws, as two real long runs would.",
+ "root": "/Volumes/Expansion/log/ab-large",
+ "pairs": [
+  {
+   "key": "degrade/mtk2-qcom2@300MB",
+   "group": "degrade/cross",
+   "scenario": "degrade",
+   "size_mb": 300,
+   "good": {
+    "path": "degrade_mtk2-qcom2_300MB/good.log",
+    "bytes": 303636873,
+    "lines": 2401098,
+    "session_first_line": 1212956
+   },
+   "bad": {
+    "path": "degrade_mtk2-qcom2_300MB/bad.log",
+    "bytes": 314691230,
+    "lines": 2207346,
+    "session_first_line": 1728228
+   },
+   "fault_lines": [
+    1729861,
+    1730054,
+    1730055,
+    1729769,
+    1729770,
+    1729995,
+    1729646,
+    1730095,
+    1730350,
+    1729907,
+    1729908,
+    1730196,
+    1730197,
+    1730485,
+    1730581,
+    1730582,
+    1730428,
+    1730429
+   ]
+  },
+  {
+   "key": "missing/mtk2-mtk2@300MB",
+   "group": "missing/same",
+   "scenario": "missing",
+   "size_mb": 300,
+   "good": {
+    "path": "missing_mtk2-mtk2_300MB/good.log",
+    "bytes": 290782822,
+    "lines": 2328446,
+    "session_first_line": 1141477
+   },
+   "bad": {
+    "path": "missing_mtk2-mtk2_300MB/bad.log",
+    "bytes": 314687051,
+    "lines": 2508616,
+    "session_first_line": 817055
+   },
+   "fault_lines": [
+    818930
+   ]
+  },
+  {
+   "key": "noise/qcom0-mtk0@300MB",
+   "group": "noise/cross",
+   "scenario": "noise",
+   "size_mb": 300,
+   "good": {
+    "path": "noise_qcom0-mtk0_300MB/good.log",
+    "bytes": 318602050,
+    "lines": 2237806,
+    "session_first_line": 1366627
+   },
+   "bad": {
+    "path": "noise_qcom0-mtk0_300MB/bad.log",
+    "bytes": 314691827,
+    "lines": 2531093,
+    "session_first_line": 1286835
+   },
+   "fault_lines": [
+    1288756
+   ]
+  },
+  {
+   "key": "order/qcom1-qcom1@600MB",
+   "group": "order/same",
+   "scenario": "order",
+   "size_mb": 600,
+   "good": {
+    "path": "order_qcom1-qcom1_600MB/good.log",
+    "bytes": 649361152,
+    "lines": 4563151,
+    "session_first_line": 1713673
+   },
+   "bad": {
+    "path": "order_qcom1-qcom1_600MB/bad.log",
+    "bytes": 629168822,
+    "lines": 4422966,
+    "session_first_line": 3630066
+   },
+   "fault_lines": [
+    3631353,
+    3631354
+   ]
+  },
+  {
+   "key": "retry/mtk0-mtk0@600MB",
+   "group": "retry/same",
+   "scenario": "retry",
+   "size_mb": 600,
+   "good": {
+    "path": "retry_mtk0-mtk0_600MB/good.log",
+    "bytes": 585284058,
+    "lines": 4699516,
+    "session_first_line": 1742629
+   },
+   "bad": {
+    "path": "retry_mtk0-mtk0_600MB/bad.log",
+    "bytes": 629352392,
+    "lines": 5040152,
+    "session_first_line": 2315162
+   },
+   "fault_lines": [
+    2317337,
+    2317343,
+    2317090,
+    2317346,
+    2317093,
+    2317221,
+    2317096,
+    2317226,
+    2316977,
+    2317236,
+    2316980,
+    2317112,
+    2317245,
+    2317118,
+    2316991,
+    2317122,
+    2317250,
+    2317259,
+    2317270,
+    2317276,
+    2317027,
+    2317157,
+    2317285,
+    2317038,
+    2317168,
+    2317042,
+    2317171,
+    2317045,
+    2317175,
+    2317048,
+    2317178,
+    2317181,
+    2317184,
+    2317320,
+    2317323,
+    2317196,
+    2317328,
+    2317331,
+    2317205,
+    2317080
+   ]
+  },
+  {
+   "key": "slow/mtk1-mtk1@600MB",
+   "group": "slow/same",
+   "scenario": "slow",
+   "size_mb": 600,
+   "good": {
+    "path": "slow_mtk1-mtk1_600MB/good.log",
+    "bytes": 617579030,
+    "lines": 4987112,
+    "session_first_line": 2305991
+   },
+   "bad": {
+    "path": "slow_mtk1-mtk1_600MB/bad.log",
+    "bytes": 629385977,
+    "lines": 5069622,
+    "session_first_line": 3441934
+   },
+   "fault_lines": [
+    3444109,
+    3443951
+   ]
+  },
+  {
+   "key": "order/mtk1-mtk1@1000MB",
+   "group": "order/same",
+   "scenario": "order",
+   "size_mb": 1000,
+   "good": {
+    "path": "order_mtk1-mtk1_1000MB/good.log",
+    "bytes": 1018672068,
+    "lines": 8186499,
+    "session_first_line": 2591963
+   },
+   "bad": {
+    "path": "order_mtk1-mtk1_1000MB/bad.log",
+    "bytes": 1048772390,
+    "lines": 8381063,
+    "session_first_line": 5216534
+   },
+   "fault_lines": [
+    5217779,
+    5217780
+   ]
+  },
+  {
+   "key": "noise/mtk2-mtk2@1000MB",
+   "group": "noise/same",
+   "scenario": "noise",
+   "size_mb": 1000,
+   "good": {
+    "path": "noise_mtk2-mtk2_1000MB/good.log",
+    "bytes": 1071255881,
+    "lines": 8564508,
+    "session_first_line": 4483217
+   },
+   "bad": {
+    "path": "noise_mtk2-mtk2_1000MB/bad.log",
+    "bytes": 1048727572,
+    "lines": 8356384,
+    "session_first_line": 5674766
+   },
+   "fault_lines": [
+    5676683
+   ]
+  },
+  {
+   "key": "missing/qcom2-mtk2@2000MB",
+   "group": "missing/cross",
+   "scenario": "missing",
+   "size_mb": 2000,
+   "good": {
+    "path": "missing_qcom2-mtk2_2000MB/good.log",
+    "bytes": 2204568977,
+    "lines": 15510092,
+    "session_first_line": 11381928
+   },
+   "bad": {
+    "path": "missing_qcom2-mtk2_2000MB/bad.log",
+    "bytes": 2097152844,
+    "lines": 16770371,
+    "session_first_line": 6792221
+   },
+   "fault_lines": [
+    6794096
+   ]
+  },
+  {
+   "key": "degrade/qcom1-qcom1@2000MB",
+   "group": "degrade/same",
+   "scenario": "degrade",
+   "size_mb": 2000,
+   "good": {
+    "path": "degrade_qcom1-qcom1_2000MB/good.log",
+    "bytes": 2019803643,
+    "lines": 14175539,
+    "session_first_line": 11522240
+   },
+   "bad": {
+    "path": "degrade_qcom1-qcom1_2000MB/bad.log",
+    "bytes": 2097250475,
+    "lines": 14721767,
+    "session_first_line": 12155464
+   },
+   "fault_lines": [
+    12157736,
+    12157028,
+    12156876,
+    12157229,
+    12157230,
+    12157327,
+    12157680,
+    12157681,
+    12156984,
+    12156985,
+    12157497,
+    12157498,
+    12157182,
+    12157120,
+    12157121,
+    12157570,
+    12157859,
+    12157860
+   ]
+  }
+ ]
+}
