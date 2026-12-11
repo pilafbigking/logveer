@@ -1,16 +1,21 @@
 //! Local MCP server over stdio (newline-delimited JSON-RPC 2.0).
 //!
-//! Tools return compact JSON as text. Results are redacted by default
+//! Tools return small, line-numbered text with an output budget
+//! (`max_bytes`, paging via `offset` / `start_line`), so an agent reads only
+//! what it needs from multi-GB logs. Results are redacted by default
 //! (`redact: false` turns it off), because they go to a cloud model.
-//! The last analysis is cached and reused while the same files are asked
-//! for and unchanged on disk.
+//! The last two analyses (and their diffs) are cached and reused while the
+//! same files and filter are asked for and unchanged on disk.
 
 use crate::report::{self, Scrub};
+use crate::tools::{self, CountArgs, DEFAULT_BUDGET};
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
+use logveer_core::analysis::{ComparabilityReport, FileRef};
 use logveer_core::clues::{self, ClueOptions, Lang};
 use logveer_core::diff_engine::DiffConfig;
 use logveer_core::domain::Domain;
 use logveer_core::hint::ProblemHint;
+use logveer_core::models::DiffSummary;
 use logveer_core::redactor::{Redactor, RedactorConfig};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -21,14 +26,26 @@ const PROTOCOL: &str = "2025-06-18";
 
 type Key = (Vec<(PathBuf, u64, Option<SystemTime>)>, EntryFilter);
 
-struct Server {
-    cached: Option<(Key, Analysis)>,
+/// Analyses kept at once (good/bad with and without an app filter).
+const CACHE: usize = 2;
+
+struct Entry {
+    key: Key,
+    analysis: Analysis,
+    /// (hint + domain as JSON, diff, comparability)
+    diffs: Vec<(String, DiffSummary, ComparabilityReport)>,
+}
+
+#[derive(Default)]
+pub struct Server {
+    /// Most recently used last.
+    cache: Vec<Entry>,
 }
 
 pub fn serve() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    let mut server = Server { cached: None };
+    let mut server = Server::default();
     for line in stdin.lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -57,83 +74,122 @@ fn ok(id: Value, result: Value) -> Value {
 fn paths_schema() -> Value {
     json!({
         "good_paths": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                       "description": "Absolute paths of logs from runs that worked (baselines). Plain, .gz or .zip."},
+                       "description": "Absolute paths of logs from runs that worked. Plain, .gz, .zip, .tar.*, bugreport .zip or a directory."},
         "bad_path": {"type": "string", "description": "Absolute path of the log from the failing run."},
         "filter": {"type": "object",
-                   "description": "Compare only some processes / tags (an entry is kept when it matches any). Use it on whole-device logs such as a full adb logcat, where other apps' background activity otherwise dominates. Line numbers stay those of the original files.",
+                   "description": "Keep only some processes / tags in every file (entry kept when it matches any); line numbers stay those of the original files. Use on whole-device Android logs.",
                    "properties": {
-                       "apps": {"type": "array", "items": {"type": "string"}, "description": "Android package / process names; pids are found per file from 'Start proc <pid>:<name>' lines. \"auto\" picks the app started and brought to the foreground in every run (diff_logs without a filter reports it as suggested_app)."},
+                       "apps": {"type": "array", "items": {"type": "string"}, "description": "Android packages; \"auto\" = the app started in every run (overview shows it)."},
                        "pids": {"type": "array", "items": {"type": "integer"}},
-                       "tags": {"type": "array", "items": {"type": "string"}, "description": "Logcat tags / syslog programs / [module] names, exact."}
+                       "tags": {"type": "array", "items": {"type": "string"}}
                    }},
-        "redact": {"type": "boolean", "default": true,
-                   "description": "Mask IPs, emails, tokens, IMEI/IMSI, MACs and user names before returning."}
+        "redact": {"type": "boolean", "default": true, "description": "Mask IPs, emails, tokens, ids, user names."}
     })
 }
 
+fn budget_schema(default: usize) -> Value {
+    json!({"type": "integer", "default": default, "minimum": 500, "maximum": 64000,
+           "description": "Upper bound on the reply size in bytes; the reply ends with `more: ...` when cut."})
+}
+
 fn tools() -> Value {
-    let mut diff = paths_schema();
-    diff["top"] = json!({"type": "integer", "default": 20, "description": "Max differences and timing regressions returned."});
-    diff["hint"] = json!({
+    let hint = json!({
         "type": "object",
-        "description": "Optional brief user problem description and approximate time to boost relevant anomalies.",
+        "description": "Problem description and approximate time: boosts matching differences.",
         "properties": {
             "description": {"type": "string"},
             "approx_time": {"type": "string"},
             "time_window_secs": {"type": "integer"}
         }
     });
-    diff["domain"] = json!({
+    let domain = json!({
         "type": "string",
         "enum": ["general", "android", "modem", "backend", "data", "k8s", "network", "linux", "embedded", "ci", "auto"],
         "default": "general",
-        "description": "Where the logs come from: ranks that field's failure lines higher and its routine chatter lower. \"auto\" uses suggested_domain from the result, if any."
+        "description": "Log field: ranks its failure lines higher. auto = suggested domain (overview shows it)."
     });
+    let mut overview = paths_schema();
+    overview["top_tags"] = json!({"type": "integer", "default": 15, "maximum": 100});
+    overview["max_bytes"] = budget_schema(DEFAULT_BUDGET);
+    let mut diff = paths_schema();
+    diff["hint"] = hint.clone();
+    diff["domain"] = domain.clone();
+    diff["offset"] = json!({"type": "integer", "default": 0, "description": "Rank to start at (from `more: offset=N`)."});
+    diff["limit"] = json!({"type": "integer", "default": 15, "maximum": 200});
+    diff["max_bytes"] = budget_schema(DEFAULT_BUDGET);
+    let mut count = paths_schema();
+    count["query"] = json!({"type": "string", "description": "Text in the message (case-insensitive; `a|b` = either). Matches message templates, so numbers and ids in the text are <*>."});
+    count["template_ids"] = json!({"type": "array", "items": {"type": "integer"}, "description": "Template ids (#N from diff / count) instead of query."});
+    count["lines"] = json!({"type": "integer", "default": 5, "maximum": 50, "description": "Line numbers listed per template (bad log; good log when absent from bad)."});
+    count["offset"] = json!({"type": "integer", "default": 0});
+    count["limit"] = json!({"type": "integer", "default": 20, "maximum": 200});
+    count["max_bytes"] = budget_schema(DEFAULT_BUDGET);
     let mut clues = paths_schema();
-    clues["hint"] = diff["hint"].clone();
-    clues["domain"] = diff["domain"].clone();
-    clues["budget_bytes"] = json!({"type": "integer", "default": 4096, "description": "Upper bound on the size of the Markdown text."});
+    clues["hint"] = hint.clone();
+    clues["domain"] = domain;
+    clues["budget_bytes"] = json!({"type": "integer", "default": 4096, "description": "Upper bound on the Markdown size."});
     clues["max_regions"] = json!({"type": "integer", "default": 5, "maximum": 20});
-    clues["context_lines"] = json!({"type": "integer", "default": 5, "maximum": 30, "description": "Entries of context around each region at full detail."});
+    clues["context_lines"] = json!({"type": "integer", "default": 5, "maximum": 30});
     clues["lang"] = json!({"type": "string", "enum": ["en", "zh", "ja"], "default": "en"});
-    clues["app"] = json!({"type": "string", "description": "Target app (Android package, e.g. com.example.app) the problem is about: its crashes / ANRs are shown first, other apps' count less. Omit or \"auto\" to take it from the hint, else the latest crash / ANR, else the last foreground app. Unlike filter.apps it keeps every process."});
-    clues["format"] = json!({"type": "string", "enum": ["markdown", "json"], "default": "markdown",
-                             "description": "markdown: a ready-to-read summary; json: the same regions as data (line ranges, lines, good-log match)."});
+    clues["app"] = json!({"type": "string", "description": "Target Android app: its crashes / ANRs first; keeps every process (unlike filter.apps)."});
+    clues["format"] =
+        json!({"type": "string", "enum": ["markdown", "json"], "default": "markdown"});
     let mut seg = paths_schema();
     seg["source"] =
         json!({"type": "string", "default": "bad", "description": "\"bad\" or \"good:N\"."});
-    seg["start_line"] =
-        json!({"type": "integer", "description": "First line of the selection (1-based)."});
-    seg["end_line"] =
-        json!({"type": "integer", "description": "Last line of the selection (inclusive)."});
+    seg["start_line"] = json!({"type": "integer"});
+    seg["end_line"] = json!({"type": "integer"});
     seg["top_k"] = json!({"type": "integer", "default": 5});
     let mut lines = paths_schema();
     lines["file"] =
         json!({"type": "string", "default": "bad", "description": "\"bad\" or \"good:N\"."});
     lines["start_line"] = json!({"type": "integer", "default": 1});
-    lines["limit"] = json!({"type": "integer", "default": 50, "maximum": 500});
+    lines["end_line"] = json!({"type": "integer", "description": "Last line (inclusive); else up to `limit` entries."});
+    lines["limit"] = json!({"type": "integer", "default": 60, "maximum": 2000, "description": "Max entries (a stack trace is one entry)."});
     lines["module"] =
         json!({"type": "string", "description": "Only entries of this tag / thread."});
+    lines["max_bytes"] = budget_schema(DEFAULT_BUDGET);
+    lines["format"] = json!({"type": "string", "enum": ["text", "json"], "default": "text"});
+    let mut diff_logs = paths_schema();
+    diff_logs["top"] = json!({"type": "integer", "default": 20});
+    diff_logs["hint"] = hint;
+    diff_logs["domain"] = diff["domain"].clone();
+    let req = json!(["good_paths", "bad_path"]);
     json!({"tools": [
         {
+            "name": "overview",
+            "description": "First call on a log pair. Per file: lines, entries, size, time span, kind; comparability; suggested app filter and domain; top tags good vs bad. Indexes the files once (large files: about 1 min per GB on slow disks); later calls on the same files are instant.",
+            "inputSchema": {"type": "object", "properties": overview, "required": req}
+        },
+        {
             "name": "get_clues",
-            "description": "Where does the failing run's log differ from good runs? Returns a few regions of the failing log (best first), each with its line range, the differing lines with context, the most similar part of a good log, slowed-down steps inside it, and why it was picked. One failure = one region, sized to a small budget (default 4 KB). On Android logs (logcat, bugreport) the failing log's crashes, ANRs, kills and system restarts come first, the target app's on top, each with its full record (process, exception, every Caused by, the app's own frames, the kernel / binder errors just before). Start here; then use get_lines to read more around a region.",
-            "inputSchema": {"type": "object", "properties": clues, "required": ["good_paths", "bad_path"]}
+            "description": "A few regions of the bad log where it departs from the good logs (best first), each with line range, differing lines with context, the matching part of a good log, slowed steps and why picked; crashes / ANRs / kills first on Android. Default 5 regions, 4 KB.",
+            "inputSchema": {"type": "object", "properties": clues, "required": req}
         },
         {
-            "name": "diff_logs",
-            "description": "Compare a failing run's log against one or more logs from good runs, locally and offline. Returns the first divergence point, the message templates that are new, missing, much more or less frequent, or whose numbers drifted, and slowed-down steps. Use this before reading a large log line by line.",
-            "inputSchema": {"type": "object", "properties": diff, "required": ["good_paths", "bad_path"]}
+            "name": "diff",
+            "description": "Ranked message templates that are new, missing, much more / less frequent or whose numbers drifted, one line each: rank, #template id, category, score, good/bad counts, first line (bad log, or good:N:L when missing from bad), pattern. Page 1 adds the first divergence, slower steps and order inversions. Page with offset.",
+            "inputSchema": {"type": "object", "properties": diff, "required": req}
         },
         {
-            "name": "find_similar_segments",
-            "description": "Given a line range in one log, find the most similar regions in the other logs (tolerates interleaved threads and different lengths). Use it to locate the same flow in a good log, then call get_lines on both.",
-            "inputSchema": {"type": "object", "properties": seg, "required": ["good_paths", "bad_path", "start_line", "end_line"]}
+            "name": "count",
+            "description": "Instant grep over message templates of both sides (no file scan): which templates contain the text, how often each occurs per good file vs the bad file, and their first line numbers. Use it to check a hypothesis (is this message missing / repeated / new in bad?) instead of grepping the raw files.",
+            "inputSchema": {"type": "object", "properties": count, "required": ["good_paths", "bad_path"]}
         },
         {
             "name": "get_lines",
-            "description": "Read log entries (multi-line stack traces kept together) from one of the files, starting at a line.",
-            "inputSchema": {"type": "object", "properties": lines, "required": ["good_paths", "bad_path"]}
+            "description": "Read raw lines of one file by line range (numbered; stack traces kept whole), within max_bytes. Read only the ranges you need.",
+            "inputSchema": {"type": "object", "properties": lines, "required": req}
+        },
+        {
+            "name": "find_similar_segments",
+            "description": "Given a line range in one log, find the most similar regions in the other logs (tolerates interleaving and different lengths). Use it to find the same flow in a good log, then get_lines on both.",
+            "inputSchema": {"type": "object", "properties": seg, "required": ["good_paths", "bad_path", "start_line", "end_line"]}
+        },
+        {
+            "name": "diff_logs",
+            "description": "Older JSON form of diff (top N items with text samples). Prefer diff.",
+            "inputSchema": {"type": "object", "properties": diff_logs, "required": req}
         }
     ]})
 }
@@ -156,7 +212,7 @@ impl Server {
                         "protocolVersion": v,
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "logveer", "version": env!("CARGO_PKG_VERSION")},
-                        "instructions": "Logveer compares a failing run's log with logs from good runs, offline. Start with get_clues (regions to look at); diff_logs gives the full ranked list of differences."
+                        "instructions": "Logveer compares a failing run's log with logs from good runs, offline, and keeps the index in memory. Order: overview -> get_clues or diff -> count to test a hypothesis -> get_lines for the few ranges you need. Do not grep or print multi-GB files yourself."
                     }),
                 )
             }
@@ -165,20 +221,10 @@ impl Server {
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let r = match name {
-                    "diff_logs" => self.diff_logs(&args),
-                    "get_clues" => self.get_clues(&args),
-                    "find_similar_segments" => self.find_similar(&args),
-                    "get_lines" => self.get_lines(&args),
-                    _ => Err(format!("unknown tool {name:?}")),
-                };
-                match r {
-                    Ok(v) => ok(
+                match self.call(name, &args) {
+                    Ok(t) => ok(
                         id,
-                        json!({"content": [{"type": "text", "text": match v {
-                            Value::String(t) => t,
-                            other => other.to_string(),
-                        }}], "isError": false}),
+                        json!({"content": [{"type": "text", "text": t}], "isError": false}),
                     ),
                     Err(e) => ok(
                         id,
@@ -190,7 +236,25 @@ impl Server {
         })
     }
 
-    fn analysis(&mut self, args: &Value) -> Result<&Analysis, String> {
+    /// Runs one tool; the reply text. Shared by MCP and `logveer call`.
+    pub fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        let r = match name {
+            "overview" => self.overview(args),
+            "diff" => self.diff_page(args),
+            "count" | "count_templates" => self.count(args),
+            "diff_logs" => self.diff_logs(args),
+            "get_clues" | "clues" => self.get_clues(args),
+            "find_similar_segments" => self.find_similar(args),
+            "get_lines" | "lines" => self.get_lines(args),
+            _ => Err(format!("unknown tool {name:?}")),
+        }?;
+        Ok(match r {
+            Value::String(t) => t,
+            other => other.to_string(),
+        })
+    }
+
+    fn entry(&mut self, args: &Value) -> Result<&mut Entry, String> {
         let good: Vec<PathBuf> = args
             .get("good_paths")
             .and_then(Value::as_array)
@@ -221,20 +285,116 @@ impl Server {
             files.push((p.clone(), len, m.modified().ok()));
         }
         let key: Key = (files, filter.clone());
-        let hit = matches!(&self.cached, Some((k, _)) if *k == key);
-        if !hit {
-            let opts = AnalysisOptions {
-                filter,
-                ..AnalysisOptions::default()
-            };
-            let a = Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())?;
-            self.cached = Some((key, a));
-        }
-        Ok(&self.cached.as_ref().unwrap().1)
+        let at = match self.cache.iter().position(|e| e.key == key) {
+            Some(i) => i,
+            None => {
+                let opts = AnalysisOptions {
+                    filter,
+                    ..AnalysisOptions::default()
+                };
+                let analysis =
+                    Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())?;
+                if self.cache.len() >= CACHE {
+                    self.cache.remove(0);
+                }
+                self.cache.push(Entry {
+                    key,
+                    analysis,
+                    diffs: Vec::new(),
+                });
+                self.cache.len() - 1
+            }
+        };
+        let e = self.cache.remove(at);
+        self.cache.push(e);
+        Ok(self.cache.last_mut().expect("just pushed"))
+    }
+
+    fn analysis(&mut self, args: &Value) -> Result<&Analysis, String> {
+        Ok(&self.entry(args)?.analysis)
+    }
+
+    /// Diff for the args' hint and domain, cached per analysis.
+    fn diff_of(
+        &mut self,
+        args: &Value,
+    ) -> Result<(&Analysis, &DiffSummary, &ComparabilityReport, Domain), String> {
+        let (hint, fixed) = hint_and_domain(args)?;
+        let e = self.entry(args)?;
+        let domain = fixed.unwrap_or_else(|| {
+            e.analysis
+                .suggest_domain()
+                .map_or(Domain::General, |(d, _)| d)
+        });
+        let k = serde_json::to_string(&(&hint, domain.id())).unwrap_or_default();
+        let i = match e.diffs.iter().position(|d| d.0 == k) {
+            Some(i) => i,
+            None => {
+                let cfg = DiffConfig {
+                    hint,
+                    domain,
+                    ..DiffConfig::default()
+                };
+                let (s, c) = e.analysis.diff_with_report(&cfg);
+                if e.diffs.len() >= 4 {
+                    e.diffs.remove(0);
+                }
+                e.diffs.push((k, s, c));
+                e.diffs.len() - 1
+            }
+        };
+        let d = &e.diffs[i];
+        Ok((&e.analysis, &d.1, &d.2, domain))
+    }
+
+    fn overview(&mut self, args: &Value) -> Result<Value, String> {
+        let mut sc = scrub(args)?;
+        let top = uint(args, "top_tags", 15).min(100);
+        let budget = uint(args, "max_bytes", DEFAULT_BUDGET);
+        let a = self.analysis(args)?;
+        Ok(Value::String(tools::overview(a, &mut sc, top, budget)))
+    }
+
+    fn diff_page(&mut self, args: &Value) -> Result<Value, String> {
+        let mut sc = scrub(args)?;
+        let offset = uint(args, "offset", 0);
+        let limit = uint(args, "limit", 15).clamp(1, 200);
+        let budget = uint(args, "max_bytes", DEFAULT_BUDGET);
+        let (a, s, _, _) = self.diff_of(args)?;
+        Ok(Value::String(tools::diff_page(
+            a, s, offset, limit, budget, &mut sc,
+        )))
+    }
+
+    fn count(&mut self, args: &Value) -> Result<Value, String> {
+        let mut sc = scrub(args)?;
+        let c = CountArgs {
+            query: args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            ids: args
+                .get("template_ids")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_u64)
+                        .map(|x| x as u32)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            lines: uint(args, "lines", 5).min(50),
+            offset: uint(args, "offset", 0),
+            limit: uint(args, "limit", 20).clamp(1, 200),
+            budget: uint(args, "max_bytes", DEFAULT_BUDGET),
+        };
+        let a = self.analysis(args)?;
+        tools::count(a, &c, &mut sc).map(Value::String)
     }
 
     fn get_clues(&mut self, args: &Value) -> Result<Value, String> {
-        let (hint, fixed) = hint_and_domain(args)?;
+        let (hint, _) = hint_and_domain(args)?;
         let lang = match args.get("lang").and_then(Value::as_str) {
             None => Lang::En,
             Some(l) => Lang::from_id(l).ok_or_else(|| format!("lang: unknown {l:?}"))?,
@@ -244,7 +404,7 @@ impl Server {
             max_regions: uint(args, "max_regions", d.max_regions).clamp(1, 20),
             budget_bytes: uint(args, "budget_bytes", d.budget_bytes).clamp(512, 65_536),
             context_lines: uint(args, "context_lines", d.context_lines).min(30),
-            hint: hint.clone(),
+            hint,
             redact: args.get("redact").and_then(Value::as_bool) != Some(false),
             lang,
             app: args
@@ -255,16 +415,8 @@ impl Server {
             ..d
         };
         let json_out = args.get("format").and_then(Value::as_str) == Some("json");
-        let a = self.analysis(args)?;
-        let domain =
-            fixed.unwrap_or_else(|| a.suggest_domain().map_or(Domain::General, |(d, _)| d));
-        let cfg = DiffConfig {
-            hint,
-            domain,
-            ..DiffConfig::default()
-        };
-        let s = a.diff(&cfg);
-        let pack = clues::build(a, &s, &opts).map_err(|e| e.to_string())?;
+        let (a, s, _, _) = self.diff_of(args)?;
+        let pack = clues::build(a, s, &opts).map_err(|e| e.to_string())?;
         if json_out {
             serde_json::to_value(&pack).map_err(|e| e.to_string())
         } else {
@@ -274,20 +426,11 @@ impl Server {
 
     fn diff_logs(&mut self, args: &Value) -> Result<Value, String> {
         let top = uint(args, "top", 20).min(200);
-        let (hint, fixed) = hint_and_domain(args)?;
         let mut sc = scrub(args)?;
-        let a = self.analysis(args)?;
-        let domain =
-            fixed.unwrap_or_else(|| a.suggest_domain().map_or(Domain::General, |(d, _)| d));
-        let cfg = DiffConfig {
-            hint,
-            domain,
-            ..DiffConfig::default()
-        };
-        let (s, comp) = a.diff_with_report(&cfg);
-        let mut v = report::diff_report(a, &s, top, &mut sc);
+        let (a, s, comp, domain) = self.diff_of(args)?;
+        let mut v = report::diff_report(a, s, top, &mut sc);
         v["domain"] = json!(domain.id());
-        v["comparability"] = report::comparability_json(&comp, &mut sc);
+        v["comparability"] = report::comparability_json(comp, &mut sc);
         Ok(v)
     }
 
@@ -311,20 +454,33 @@ impl Server {
 
     fn get_lines(&mut self, args: &Value) -> Result<Value, String> {
         let mut sc = scrub(args)?;
-        let f =
+        let f: FileRef =
             report::parse_file_label(args.get("file").and_then(Value::as_str).unwrap_or("bad"))?;
         let start = uint(args, "start_line", 1).max(1);
-        let limit = uint(args, "limit", 50).clamp(1, 500);
+        let end = args
+            .get("end_line")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize);
+        let limit = match end {
+            Some(e) if e >= start => uint(args, "limit", e - start + 1),
+            _ => uint(args, "limit", 60),
+        }
+        .clamp(1, 2000);
         let module = args
             .get("module")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let json_out = args.get("format").and_then(Value::as_str) == Some("json");
+        let budget = uint(args, "max_bytes", DEFAULT_BUDGET);
         let a = self.analysis(args)?;
-        let e = a.entry_at_line(f, start).map_err(|e| e.to_string())?;
-        let items = a
-            .lines_page(f, e, limit, module.as_deref())
-            .map_err(|e| e.to_string())?;
-        Ok(report::lines_report(&items, &mut sc))
+        if json_out {
+            let e = a.entry_at_line(f, start).map_err(|e| e.to_string())?;
+            let items = a
+                .lines_page(f, e, limit.min(500), module.as_deref())
+                .map_err(|e| e.to_string())?;
+            return Ok(report::lines_report(&items, &mut sc));
+        }
+        tools::lines(a, f, start, end, limit, module.as_deref(), budget, &mut sc).map(Value::String)
     }
 }
 

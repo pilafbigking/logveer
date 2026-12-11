@@ -3,6 +3,7 @@
 mod html;
 mod mcp;
 mod report;
+mod tools;
 
 use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, FileRef, Input};
 use logveer_core::clues::{self, ClueOptions, Lang};
@@ -27,6 +28,10 @@ USAGE:
   logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
   logveer view <FILE> [--from LINE] [--limit N]   (raw lines at once, no analysis)
+  logveer overview --good <FILE>... --bad <FILE> [--max-bytes N]
+  logveer page --good <FILE>... --bad <FILE> [--offset N] [--limit N] [--hint TEXT] [--domain D] [--max-bytes N]
+  logveer count --good <FILE>... --bad <FILE> --query 'TEXT|TEXT' [--lines N] [--offset N] [--limit N]
+  logveer call <TOOL> '<JSON arguments>'   (any MCP tool once, same reply text)
   logveer redact [FILE|-] [--map]
   logveer sample --out <DIR> [--size-mb N] [--seed N]
   logveer mcp            (MCP server on stdio, for Claude Code / Cursor)
@@ -46,6 +51,11 @@ diff, segments and lines also take a filter, applied to every file before compar
 Each may repeat or take a comma list; an entry is kept when it matches any.
 Use it on whole-device logs (full adb logcat): background noise from other
 apps otherwise dominates the result.
+
+overview, page, count: the agent-oriented views of `logveer mcp` (small,
+  line-numbered, redacted unless --no-redact, cut at --max-bytes, default 4000,
+  with a `more: ...` line to page on). They take --app/--pid/--tag as a filter.
+  Each run re-reads the files; the MCP server keeps them indexed between calls.
 
 clues: a few regions of the bad log where it differs, with the lines around
   them and the most similar part of a good log, as a Markdown prompt to paste
@@ -74,6 +84,10 @@ fn main() -> ExitCode {
         Some("redact") => cmd_redact(&args[1..]),
         Some("sample") => cmd_sample(&args[1..]),
         Some("mcp") => mcp::serve().map_err(|e| e.to_string()),
+        Some("overview") => cmd_tool("overview", &args[1..]),
+        Some("page") => cmd_tool("diff", &args[1..]),
+        Some("count") => cmd_tool("count", &args[1..]),
+        Some("call") => cmd_call(&args[1..]),
         Some("-V" | "--version" | "version") => {
             println!("logveer {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -240,6 +254,67 @@ fn open_with(a: &Args, filter_apps: bool) -> Result<Analysis, String> {
     let an = s.wait().map_err(|e| e.to_string())?;
     eprintln!("analysis ready: {} ms", t.elapsed().as_millis());
     Ok(an)
+}
+
+/// MCP tool arguments from CLI flags.
+fn tool_args(a: &Args) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let good = a.all("--good");
+    if good.is_empty() {
+        return Err("give at least one --good file".into());
+    }
+    let f = filter(a)?;
+    let mut v = json!({
+        "good_paths": good.iter().map(|p| abs_path(p)).collect::<Vec<_>>(),
+        "bad_path": abs_path(&a.req("--bad")?),
+        "redact": !a.flag("--no-redact"),
+    });
+    if !f.is_empty() {
+        v["filter"] = serde_json::to_value(&f).map_err(|e| e.to_string())?;
+    }
+    for (flag, key) in [
+        ("--offset", "offset"),
+        ("--limit", "limit"),
+        ("--lines", "lines"),
+        ("--max-bytes", "max_bytes"),
+        ("--top-tags", "top_tags"),
+    ] {
+        if a.one(flag).is_some() {
+            v[key] = json!(a.num(flag, 0)?);
+        }
+    }
+    if let Some(q) = a.one("--query") {
+        v["query"] = json!(q);
+    }
+    if let Some(d) = a.one("--domain") {
+        v["domain"] = json!(d);
+    }
+    if let Some(h) = a.one("--hint") {
+        v["hint"] = json!({"description": h});
+    }
+    Ok(v)
+}
+
+fn abs_path(p: &str) -> String {
+    std::path::absolute(p).map_or_else(|_| p.to_owned(), |x| x.display().to_string())
+}
+
+fn cmd_tool(name: &str, args: &[String]) -> Result<(), String> {
+    let a = Args::parse(args)?;
+    let v = tool_args(&a)?;
+    print!("{}", mcp::Server::default().call(name, &v)?);
+    Ok(())
+}
+
+fn cmd_call(args: &[String]) -> Result<(), String> {
+    let name = args.first().ok_or("give a tool name")?;
+    let v: serde_json::Value = match args.get(1) {
+        Some(j) => serde_json::from_str(j).map_err(|e| format!("arguments: {e}"))?,
+        None => serde_json::json!({}),
+    };
+    let t = mcp::Server::default().call(name, &v)?;
+    println!("{}", t.trim_end());
+    Ok(())
 }
 
 fn cmd_view(args: &[String]) -> Result<(), String> {

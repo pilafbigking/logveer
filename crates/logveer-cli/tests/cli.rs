@@ -252,10 +252,13 @@ fn mcp_end_to_end() {
     assert_eq!(
         names,
         [
+            "overview",
             "get_clues",
-            "diff_logs",
+            "diff",
+            "count",
+            "get_lines",
             "find_similar_segments",
-            "get_lines"
+            "diff_logs"
         ]
     );
 
@@ -291,6 +294,7 @@ fn mcp_end_to_end() {
     let mut a = base.clone();
     a["start_line"] = json!(line);
     a["limit"] = json!(1);
+    a["format"] = json!("json");
     let (err, text) = m.tool("get_lines", a);
     assert!(!err, "{text}");
     assert!(text.contains("ConscryptEngine"));
@@ -300,6 +304,129 @@ fn mcp_end_to_end() {
     assert!(err);
     let r = m.call("nope/nope", json!({}));
     assert_eq!(r["error"]["code"], -32601);
+}
+
+/// The agent views: small, line-numbered, budgeted, paged.
+#[test]
+fn mcp_agent_views() {
+    let (d, truth) = sample();
+    let line = truth["bad.log"]["error_line"].as_u64().unwrap();
+    let mut m = Mcp::start();
+    let base = json!({"good_paths": [p(&d, "good0.log"), p(&d, "good1.log")], "bad_path": p(&d, "bad.log")});
+
+    let (err, ov) = m.tool("overview", base.clone());
+    assert!(!err, "{ov}");
+    assert!(
+        ov.contains("good:0:") && ov.contains("bad:") && ov.contains("logcat"),
+        "{ov}"
+    );
+    assert!(ov.contains("top tags") && ov.len() <= 4500, "{ov}");
+
+    // Page 1 names the first divergence and the injected error's line.
+    let mut a = base.clone();
+    a["limit"] = json!(2);
+    let (err, page) = m.tool("diff", a.clone());
+    assert!(!err, "{page}");
+    assert!(
+        page.contains(&format!("first divergence: L{line}")),
+        "{page}"
+    );
+    assert!(page.contains(&format!("L{line}:")), "{page}");
+    let next = page
+        .lines()
+        .find_map(|l| l.strip_prefix("more: offset="))
+        .expect("paged")
+        .parse::<u64>()
+        .unwrap();
+    assert_eq!(next, 2);
+    a["offset"] = json!(next);
+    let (_, page2) = m.tool("diff", a);
+    assert!(page2.starts_with("differences 3-"), "{page2}");
+    // A tight budget cuts and says where to go on.
+    let mut a = base.clone();
+    a["max_bytes"] = json!(500);
+    let (_, small) = m.tool("diff", a);
+    assert!(
+        small.len() < 900 && small.contains("more: offset="),
+        "{small}"
+    );
+
+    // count: the retry storm is only in bad, listed with its lines.
+    let mut a = base.clone();
+    a["query"] = json!("RETRY CONNECT|no such words");
+    a["lines"] = json!(2);
+    let (err, c) = m.tool("count", a);
+    assert!(!err, "{c}");
+    assert!(c.starts_with("1 matching template(s)"), "{c}");
+    assert!(
+        c.contains("good 0+0 bad 39: retry connect attempt=<*>"),
+        "{c}"
+    );
+    assert!(c.contains("L") && c.contains("(+37)"), "{c}");
+    let (err, _) = m.tool("count", base.clone());
+    assert!(err);
+
+    // get_lines: numbered range, stack trace kept whole, budget paging.
+    let mut a = base.clone();
+    a["start_line"] = json!(line);
+    a["end_line"] = json!(line + 4);
+    let (err, t) = m.tool("get_lines", a);
+    assert!(!err, "{t}");
+    assert!(
+        t.lines()
+            .next()
+            .unwrap()
+            .trim_start()
+            .starts_with(&line.to_string()),
+        "{t}"
+    );
+    assert!(t.contains("ConscryptEngine") && !t.contains("more:"), "{t}");
+    let mut a = base.clone();
+    a["start_line"] = json!(10);
+    a["max_bytes"] = json!(500);
+    let (_, t) = m.tool("get_lines", a);
+    let more = t.lines().last().unwrap();
+    assert!(more.starts_with("more: start_line="), "{t}");
+    assert!(t.len() < 700);
+    let mut a = base.clone();
+    a["file"] = json!("good:1");
+    a["start_line"] = json!(1);
+    a["end_line"] = json!(3);
+    let (err, t) = m.tool("get_lines", a);
+    assert!(!err && t.lines().count() == 3, "{t}");
+}
+
+#[test]
+fn cli_agent_views() {
+    let (d, truth) = sample();
+    let line = truth["bad.log"]["error_line"].as_u64().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (g, b) = (p(&d, "good0.log"), p(&d, "bad.log"));
+    let o = run(&["overview", "--good", &g, "--bad", &b]);
+    assert!(o.contains("comparability:"), "{o}");
+    let pg = run(&["page", "--good", &g, "--bad", &b, "--limit", "3"]);
+    assert!(pg.contains(&format!("first divergence: L{line}")), "{pg}");
+    let c = run(&[
+        "count",
+        "--good",
+        &g,
+        "--bad",
+        &b,
+        "--query",
+        "retry connect",
+    ]);
+    assert!(c.contains("bad 39"), "{c}");
+    let args = json!({"good_paths": [g], "bad_path": b, "start_line": line, "end_line": line});
+    let l = run(&["call", "get_lines", &args.to_string()]);
+    assert!(l.contains("certificate expired"), "{l}");
 }
 
 #[test]
@@ -326,6 +453,23 @@ fn mcp_redacts_by_default() {
         !text.contains("carol@example.com") && !text.contains("203.0.113.7"),
         "{text}"
     );
+    for (name, extra) in [
+        ("diff", json!({})),
+        ("count", json!({"query": "auth"})),
+        ("get_lines", json!({"start_line": 1})),
+        ("overview", json!({})),
+    ] {
+        let mut a = args.clone();
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (err, text) = m.tool(name, a);
+        assert!(!err, "{name}: {text}");
+        assert!(
+            !text.contains("carol@example.com") && !text.contains("203.0.113.7"),
+            "{name}: {text}"
+        );
+    }
     let mut a = args;
     a["redact"] = json!(false);
     let (_, text) = m.tool("diff_logs", a);
