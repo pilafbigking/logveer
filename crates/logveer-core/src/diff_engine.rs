@@ -29,6 +29,7 @@
 //! by mean and by worst case. Transitions absent from the baselines are left
 //! to the template categories.
 
+use crate::bugreport;
 use crate::domain::{self, Domain, Platform};
 use crate::drain::{Drain, SlotStats};
 use crate::hint::{self, ProblemHint};
@@ -75,6 +76,22 @@ impl Default for DiffConfig {
         }
     }
 }
+
+/// Two bugreports from different devices: a template seen on both sides is
+/// not ranked by how often each device printed it ("good 2, bad 15" says
+/// little across phones), only by whether the good device printed it at all.
+const XDEV_COUNT_MUL: f32 = 0.35;
+/// Two different devices: a crash / error line the bad device printed in
+/// the current boot that the good device printed too ranks as a new line
+/// times this.
+const XDEV_SEEN_IN_GOOD_MUL: f32 = 0.75;
+/// Two different devices: what only the good one printed is mostly the
+/// other device's own chatter.
+const XDEV_ONLY_IN_GOOD_MUL: f32 = 0.3;
+
+/// Bugreports: report the best-weighted occurrence of a template as its
+/// first bad entry when it outweighs the first occurrence this many times.
+const RELOCATE_FIRST_RATIO: f32 = 1.15;
 
 /// Max timing anomalies reported.
 const MAX_TIMING: usize = 200;
@@ -354,6 +371,16 @@ fn analyze(
         .collect();
     let bad = scan(usize::MAX, bad_file, bad_range, cfg.max_samples);
     let split = platform_split(&goods, &bad, drain);
+    // Android bugreports: role (event / state snapshot) and age of each
+    // template's best occurrence; counts are not compared across devices.
+    let br_weigher = bugreport::Weigher::new(bad_file);
+    let br_bad = br_weigher.as_ref().map(|w| w.template_weights(bad_range));
+    let br_goods: Vec<Option<HashMap<u32, (f32, usize)>>> = goods
+        .iter()
+        .zip(&good_files)
+        .map(|(g, f)| bugreport::Weigher::new(f).map(|w| w.template_weights(g.range)))
+        .collect();
+    let cross_device = bugreport::different_devices(&good_files, bad_file);
     let n = goods.len().max(1);
     let muted: BTreeSet<u32> = cfg.muted_templates.iter().copied().collect();
     let freq = cfg.freq_ratio.max(1.0) as f64;
@@ -403,7 +430,24 @@ fn analyze(
             _ => Vec::new(),
         };
 
-        let (category, base) = if bad_count > 0 && good_count == 0 {
+        let (category, base) = if cross_device
+            && bad_count > 0
+            && good_count > 0
+            && br_bad
+                .as_ref()
+                .is_some_and(|ws| ws.get(&t).is_some_and(|x| x.0 >= 1.0))
+            && {
+                let p = drain.template_pattern(t);
+                looks_like_code_crash(p) || looks_like_error(p)
+            } {
+            // Two different phones: counts are not comparable, so a failure
+            // the bad device printed in the current boot ranks like a new
+            // line, demoted only because the good device printed it too.
+            (
+                DiffCategory::FreqSpike,
+                (8.0 + 0.3 * (1.0 + bad_count as f32).ln()) * XDEV_SEEN_IN_GOOD_MUL,
+            )
+        } else if bad_count > 0 && good_count == 0 {
             (
                 DiffCategory::OnlyInBad,
                 8.0 + 0.3 * (1.0 + bad_count as f32).ln(),
@@ -466,6 +510,37 @@ fn analyze(
         {
             env_mul *= PARTIAL_BASELINE_MUL;
         }
+        let mut best_bad = None;
+        if let Some(ws) = &br_bad
+            && let Some(&(w, e)) = ws.get(&t)
+        {
+            env_mul *= w;
+            best_bad = Some(e);
+        } else if category == DiffCategory::OnlyInGood {
+            let w = br_goods
+                .iter()
+                .flatten()
+                .filter_map(|ws| ws.get(&t).map(|x| x.0))
+                .fold(None, |a: Option<f32>, w| Some(a.map_or(w, |a| a.max(w))));
+            if let Some(w) = w {
+                env_mul *= w;
+            }
+        }
+        if cross_device {
+            env_mul *= match category {
+                DiffCategory::OnlyInGood => XDEV_ONLY_IN_GOOD_MUL,
+                // Seen-on-both failures were scored above.
+                DiffCategory::FreqSpike
+                    if looks_like_code_crash(&pattern) || looks_like_error(&pattern) =>
+                {
+                    1.0
+                }
+                DiffCategory::FreqSpike | DiffCategory::FreqDrop | DiffCategory::NumericDrift => {
+                    XDEV_COUNT_MUL
+                }
+                _ => 1.0,
+            };
+        }
         if category == DiffCategory::OnlyInBad
             && let Some(c) = bad_tc
         {
@@ -519,9 +594,42 @@ fn analyze(
                 good_total_files: goods.len(),
                 bad_count,
                 first_good_entry: first_good,
-                first_bad_entry: bad_tc.map(|c| c.first),
+                // Bugreports: when the first occurrence sits in a much less
+                // relevant part (an old ANR copy, a state dump, days ago),
+                // point at the most relevant one instead.
+                first_bad_entry: bad_tc.map(|c| match (best_bad, &br_weigher, &br_bad) {
+                    (Some(e), Some(w), Some(ws))
+                        if e != c.first
+                            && ws.get(&t).is_some_and(|x| {
+                                x.0 >= RELOCATE_FIRST_RATIO * w.entry_weight(c.first)
+                            }) =>
+                    {
+                        e
+                    }
+                    _ => c.first,
+                }),
                 sample_good_entries: sample_good,
-                sample_bad_entries: bad_tc.map(|c| c.samples.clone()).unwrap_or_default(),
+                sample_bad_entries: {
+                    let mut v = bad_tc.map(|c| c.samples.clone()).unwrap_or_default();
+                    // Bugreports: the most relevant occurrence (recent event
+                    // rather than an old ANR copy) is among the samples, and
+                    // far less relevant ones (see `RELOCATE_FIRST_RATIO`) are not.
+                    if let (Some(e), Some(w), Some(bw)) = (
+                        best_bad,
+                        &br_weigher,
+                        br_bad.as_ref().and_then(|ws| ws.get(&t)).map(|x| x.0),
+                    ) {
+                        v.retain(|&x| w.entry_weight(x) * RELOCATE_FIRST_RATIO > bw);
+                        if !v.contains(&e) {
+                            if v.len() >= cfg.max_samples.max(1) {
+                                v.pop();
+                            }
+                            v.push(e);
+                            v.sort_unstable();
+                        }
+                    }
+                    v
+                },
                 numeric_drifts: drifts,
             },
             category,

@@ -755,6 +755,7 @@ impl<'a> Recorder<'a> {
                 members: Vec::<BundleMember>::new(),
                 low_memory: self.low_memory,
                 skipped_members: Vec::new(),
+                bugreport: None,
             },
             source,
             entry_offsets: self.entry_offsets,

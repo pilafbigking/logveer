@@ -38,6 +38,9 @@ pub struct PreparedInput {
     pub member_byte_starts: Vec<u64>,
     /// Members left out (binary content / extension, file cap).
     pub skipped: Vec<SkippedMember>,
+    /// Android bugreport facts seen while preparing parts that are not
+    /// indexed (split main text header and properties; member times).
+    pub bugreport: Box<crate::bugreport::Collected>,
 }
 
 struct SpoolWriter {
@@ -831,6 +834,7 @@ pub fn prepare_path_with_options(
             members: Vec::new(),
             member_byte_starts: Vec::new(),
             skipped: Vec::new(),
+            bugreport: Default::default(),
         });
     }
     if decoder::is_logarchive_dir(path) {
@@ -845,6 +849,7 @@ pub fn prepare_path_with_options(
             members: Vec::new(),
             member_byte_starts: Vec::new(),
             skipped: Vec::new(),
+            bugreport: Default::default(),
         });
     }
     if path.is_dir() {
@@ -958,6 +963,7 @@ pub fn prepare_path_with_options(
             members: Vec::new(),
             member_byte_starts: Vec::new(),
             skipped: Vec::new(),
+            bugreport: Default::default(),
         });
     }
 
@@ -973,6 +979,7 @@ pub fn prepare_path_with_options(
             members: Vec::new(),
             member_byte_starts: Vec::new(),
             skipped: Vec::new(),
+            bugreport: Default::default(),
         });
     }
 
@@ -988,6 +995,7 @@ pub fn prepare_path_with_options(
             members: Vec::new(),
             member_byte_starts: Vec::new(),
             skipped: Vec::new(),
+            bugreport: Default::default(),
         });
     }
 
@@ -1011,6 +1019,7 @@ pub fn prepare_path_with_options(
             members: Vec::new(),
             member_byte_starts: Vec::new(),
             skipped: Vec::new(),
+            bugreport: Default::default(),
         });
     }
 
@@ -1033,6 +1042,7 @@ pub fn prepare_path_with_options(
                 members: Vec::new(),
                 member_byte_starts: Vec::new(),
                 skipped: Vec::new(),
+                bugreport: Default::default(),
             });
         }
     }
@@ -1044,6 +1054,7 @@ pub fn prepare_path_with_options(
         members: Vec::new(),
         member_byte_starts: Vec::new(),
         skipped: Vec::new(),
+        bugreport: Default::default(),
     })
 }
 
@@ -1527,6 +1538,7 @@ fn prepare_single_compressed(
         members: Vec::new(),
         member_byte_starts: Vec::new(),
         skipped: Vec::new(),
+        bugreport: Default::default(),
     })
 }
 
@@ -1642,6 +1654,7 @@ fn prepare_directory(
         members,
         member_byte_starts,
         skipped,
+        bugreport: Default::default(),
     })
 }
 
@@ -1661,6 +1674,7 @@ fn is_android_bugreport_main_txt(rel: &str) -> bool {
 fn try_split_android_bugreport<R: Read>(
     reader: R,
     sw: &mut SpoolWriter,
+    col: &mut crate::bugreport::Collected,
 ) -> Result<Option<Vec<(String, u64, usize, u64, usize)>>> {
     use std::io::BufRead;
     let mut br = BufReader::with_capacity(256 << 10, reader);
@@ -1669,6 +1683,9 @@ fn try_split_android_bugreport<R: Read>(
     let mut line: Vec<u8> = Vec::with_capacity(512);
     let mut saw_bugreport_header = false;
     const MAX_SECTION_BYTES: usize = 24 << 20;
+    // Section title for the device-facts collector (header, properties,
+    // uptime): those parts are not indexed.
+    let mut col_section: Option<String> = None;
 
     loop {
         line.clear();
@@ -1677,8 +1694,22 @@ fn try_split_android_bugreport<R: Read>(
             break;
         }
         let trimmed = line.trim_ascii_end();
+        if cur_idx.is_none() {
+            let text = String::from_utf8_lossy(trimmed);
+            if let Some(t) = crate::bugreport::section_title(&text) {
+                col_section = Some(t.to_owned());
+            } else if col_section.is_none() || {
+                let u = col_section.as_deref().unwrap_or("").to_ascii_uppercase();
+                u.starts_with("SYSTEM PROPERTIES") || u.starts_with("UPTIME")
+            } {
+                col.feed(col_section.as_deref(), &text);
+            }
+        }
         if trimmed.starts_with(b"------ ") && trimmed.ends_with(b" ------") {
             saw_bugreport_header = true;
+            if let Some(t) = crate::bugreport::section_title(&String::from_utf8_lossy(trimmed)) {
+                col_section = Some(t.to_owned());
+            }
             let name = if trimmed.starts_with(b"------ SYSTEM LOG") {
                 Some("bugreport/system_log.log")
             } else if trimmed.starts_with(b"------ RADIO LOG") {
@@ -1760,6 +1791,7 @@ fn prepare_zip<R: Read + Seek>(
     let mut sw = SpoolWriter::new(threshold);
     let mut members = Vec::new();
     let mut member_byte_starts = Vec::new();
+    let mut bugreport = crate::bugreport::Collected::default();
 
     for (rel, idx) in items {
         if members.len() >= MAX_BUNDLE_FILES {
@@ -1767,11 +1799,24 @@ fn prepare_zip<R: Read + Seek>(
             break;
         }
         let m = zip.by_index(idx).map_err(arch_err)?;
+        if let Some(t) = m.last_modified()
+            && let Some(ms) = crate::bugreport::find_date_ms(&format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                t.year(),
+                t.month(),
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second()
+            ))
+        {
+            bugreport.member_mtime_ms.insert(rel.clone(), ms);
+        }
         // Android bugreport-*.zip: split the huge main `bugreport-*.txt` into focused
         // log sections (SYSTEM / RADIO / EVENTS / KERNEL) so giant DUMPSYS dumps don't
         // drown out real runtime logs and cross-device bugreports pair cleanly.
         if is_android_bugreport_main_txt(&rel) && m.size() > 256_000 && m.size() <= 200_000_000 {
-            if let Some(secs) = try_split_android_bugreport(m, &mut sw)? {
+            if let Some(secs) = try_split_android_bugreport(m, &mut sw, &mut bugreport)? {
                 for (sec_rel, start_byte, start_line, written, line_count) in secs {
                     if !members.is_empty() && written > 0 {
                         member_byte_starts.push(start_byte);
@@ -1847,6 +1892,7 @@ fn prepare_zip<R: Read + Seek>(
         members,
         member_byte_starts,
         skipped,
+        bugreport: Box::new(bugreport),
     })
 }
 
@@ -1872,6 +1918,7 @@ fn prepare_tar<R: Read>(
     let mut members = Vec::new();
     let mut member_byte_starts = Vec::new();
     let mut skipped = Vec::new();
+    let mut bugreport = crate::bugreport::Collected::default();
 
     for entry in entries {
         if members.len() >= MAX_BUNDLE_FILES {
@@ -1892,6 +1939,15 @@ fn prepare_tar<R: Read>(
                 skipped.push(binary_ext_skip(&rel));
             }
             continue;
+        }
+        // Member time (UTC seconds; close enough to the device's local
+        // clock for the week-scale age of old ANR / tombstone files).
+        if let Ok(t) = entry.header().mtime()
+            && t > 0
+        {
+            bugreport
+                .member_mtime_ms
+                .insert(rel.clone(), (t as i64).saturating_mul(1000));
         }
         let start_byte = sw.total_bytes;
         let start_line = sw.total_lines + 1;
@@ -1929,6 +1985,7 @@ fn prepare_tar<R: Read>(
         members,
         member_byte_starts,
         skipped,
+        bugreport: Box::new(bugreport),
     })
 }
 
