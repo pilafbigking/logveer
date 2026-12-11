@@ -3,7 +3,12 @@ name = "logveer-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core engine of Logveer: indexing, template clustering and semantic diff of large logs against good baselines"
+readme = "README.md"
+keywords = ["log", "diff", "logcat", "drain", "triage"]
+categories = ["development-tools::debugging", "text-processing"]
 
 [features]
 # Exposes `testutil` helpers to other crates' tests.

@@ -1,0 +1,43 @@
+# Homebrew formula template for Logveer (prebuilt binaries from the GitHub release).
+# Render it with scripts/render_formula.sh <version> <SHA256SUMS> and put the result
+# in a tap repository as Formula/logveer.rb. The tap does not exist yet.
+class Logveer < Formula
+  desc "Compare a failing log with good runs; CLI + MCP server for AI agents"
+  homepage "https://github.com/pilafbigking/logveer"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    url "https://github.com/pilafbigking/logveer/releases/download/v@VERSION@/logveer-@VERSION@-macos-universal.zip"
+    sha256 "@SHA_MACOS@"
+  end
+
+  on_linux do
+    on_intel do
+      url "https://github.com/pilafbigking/logveer/releases/download/v@VERSION@/logveer-@VERSION@-linux-x86_64.tar.gz"
+      sha256 "@SHA_LINUX_X86_64@"
+    end
+    on_arm do
+      url "https://github.com/pilafbigking/logveer/releases/download/v@VERSION@/logveer-@VERSION@-linux-aarch64.tar.gz"
+      sha256 "@SHA_LINUX_AARCH64@"
+    end
+  end
+
+  def install
+    bin.install "logveer"
+    doc.install "QUICKSTART.md"
+  end
+
+  def caveats
+    <<~EOS
+      Hook Logveer into Claude Code as an MCP server:
+        claude mcp add logveer -- #{opt_bin}/logveer mcp
+    EOS
+  end
+
+  test do
+    system bin/"logveer", "sample", "--out", testpath/"lv", "--size-mb", "1"
+    output = shell_output("#{bin}/logveer diff --good #{testpath}/lv/good0.log --bad #{testpath}/lv/bad.log --top 3")
+    assert_match "divergence", output.downcase
+  end
+end
