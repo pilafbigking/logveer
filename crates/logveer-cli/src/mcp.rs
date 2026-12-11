@@ -96,6 +96,7 @@ fn tools() -> Value {
     clues["max_regions"] = json!({"type": "integer", "default": 5, "maximum": 20});
     clues["context_lines"] = json!({"type": "integer", "default": 5, "maximum": 30, "description": "Entries of context around each region at full detail."});
     clues["lang"] = json!({"type": "string", "enum": ["en", "zh", "ja"], "default": "en"});
+    clues["app"] = json!({"type": "string", "description": "Target app (Android package, e.g. com.example.app) the problem is about: its crashes / ANRs are shown first, other apps' count less. Omit or \"auto\" to take it from the hint, else the latest crash / ANR, else the last foreground app. Unlike filter.apps it keeps every process."});
     clues["format"] = json!({"type": "string", "enum": ["markdown", "json"], "default": "markdown",
                              "description": "markdown: a ready-to-read summary; json: the same regions as data (line ranges, lines, good-log match)."});
     let mut seg = paths_schema();
@@ -116,7 +117,7 @@ fn tools() -> Value {
     json!({"tools": [
         {
             "name": "get_clues",
-            "description": "Where does the failing run's log differ from good runs? Returns a few regions of the failing log (best first), each with its line range, the differing lines with context, the most similar part of a good log, slowed-down steps inside it, and why it was picked. One failure = one region, sized to a small budget (default 4 KB). Start here; then use get_lines to read more around a region.",
+            "description": "Where does the failing run's log differ from good runs? Returns a few regions of the failing log (best first), each with its line range, the differing lines with context, the most similar part of a good log, slowed-down steps inside it, and why it was picked. One failure = one region, sized to a small budget (default 4 KB). On Android logs (logcat, bugreport) the failing log's crashes, ANRs, kills and system restarts come first, the target app's on top, each with its full record (process, exception, every Caused by, the app's own frames, the kernel / binder errors just before). Start here; then use get_lines to read more around a region.",
             "inputSchema": {"type": "object", "properties": clues, "required": ["good_paths", "bad_path"]}
         },
         {
@@ -247,6 +248,11 @@ impl Server {
             hint: hint.clone(),
             redact: args.get("redact").and_then(Value::as_bool) != Some(false),
             lang,
+            app: args
+                .get("app")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|s| !s.trim().is_empty()),
             ..d
         };
         let json_out = args.get("format").and_then(Value::as_str) == Some("json");

@@ -695,6 +695,38 @@ fn detect_log_zone_offset_ms(bad: &IndexedLogFile) -> Option<i64> {
     None
 }
 
+/// Words of a package name too common to identify an app (`com`,
+/// `android`, ...): a description saying "android" names no app.
+const GENERIC_APP_WORDS: &[&str] = &[
+    "com", "org", "net", "io", "me", "dev", "app", "apps", "android", "google", "mobile", "system",
+    "service", "services", "crash", "crashes", "crashing", "phone", "device", "main", "client",
+    "lite", "pro", "plus", "debug", "release", "beta", "test", "sample", "samples", "ui", "core",
+    "the", "and", "with", "when", "after", "open", "opening",
+];
+
+/// Score how strongly a problem description names the app `package`
+/// (Android package / process name): 3 = the package itself, 2 = a
+/// distinctive segment of it, 0 = not named. Case-insensitive. A word only counts as a whole segment
+/// ("OsmAnd" names `net.osmand.plus`, "Organic Maps" does not name
+/// `app.organicmaps`).
+pub fn app_named_in(description: &str, package: &str) -> u8 {
+    let d = description.to_ascii_lowercase();
+    let p = package.to_ascii_lowercase();
+    let p = p.split(':').next().unwrap_or(&p);
+    if p.contains('.') && contains_word(&d, p) {
+        return 3;
+    }
+    let words: BTreeSet<&str> = d
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| w.len() >= 4 && !GENERIC_APP_WORDS.contains(w))
+        .collect();
+    let hit = p
+        .split(['.', '_'])
+        .filter(|s| s.len() >= 4 && !GENERIC_APP_WORDS.contains(s))
+        .any(|s| words.contains(s));
+    if hit { 2 } else { 0 }
+}
+
 /// Find the entry index in `bad` whose timestamp is closest to `target_ms`.
 pub fn closest_entry_for_time(bad: &IndexedLogFile, target_ms: i64) -> Option<usize> {
     let mut best: Option<(usize, i64)> = None;

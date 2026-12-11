@@ -16,6 +16,7 @@ pub mod domain;
 pub mod drain;
 pub mod error;
 pub mod hint;
+pub mod incidents;
 pub mod indexer;
 pub mod license;
 pub mod line_index;
