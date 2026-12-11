@@ -487,3 +487,126 @@ fn plain_logs_have_no_incidents() {
     assert!(p.regions.iter().all(|r| r.incident.is_none()));
     assert!(!p.markdown.contains("Target app"));
 }
+
+/// Bad: a crash of a shared Google process, then the app named in the
+/// description loses its window and is killed by a package stop (no crash
+/// record of its own).
+fn killed_app_logs() -> (String, String) {
+    let mut g = Log::new();
+    g.routine(400, 0);
+    let mut b = Log::new();
+    b.routine(150, 0);
+    b.l(
+        "1000",
+        1500,
+        'I',
+        "ActivityManager",
+        "Start proc 9100:org.fit.trainer/u0a200 for pre-top-activity {org.fit.trainer/org.fit.trainer.Main}",
+    );
+    b.routine(60, 150);
+    b.java_crash(
+        "10165",
+        5200,
+        "com.google.process.gapps",
+        "java.lang.SecurityException: not allowed",
+        6,
+        99,
+    );
+    b.routine(60, 250);
+    b.l(
+        "1000",
+        1500,
+        'I',
+        "WindowManager",
+        "WIN DEATH: Window{7e934d u0 org.fit.trainer/org.fit.trainer.Main}",
+    );
+    b.l(
+        "1000",
+        1500,
+        'I',
+        "ActivityManager",
+        "Killing 9100:org.fit.trainer/u0a200 (adj 0): stop com.google.android.webview due to installPackageLI",
+    );
+    b.l(
+        "1000",
+        1500,
+        'I',
+        "ActivityManager",
+        "Killing 9200:com.other.cache/u0a210 (adj 900): empty #17",
+    );
+    b.routine(80, 400);
+    (g.s, b.s)
+}
+
+#[test]
+fn described_package_beats_shared_process_and_kills_count() {
+    let (g, b) = killed_app_logs();
+    let p = pack(
+        &g,
+        &b,
+        ClueOptions {
+            hint: Some(ProblemHint {
+                description: "Crash Report during a session (process: org.fit.trainer)".into(),
+                ..ProblemHint::default()
+            }),
+            ..ClueOptions::default()
+        },
+    );
+    let t = p.target_app.as_ref().expect("target");
+    assert_eq!(t.package, "org.fit.trainer");
+    assert_eq!(t.source, TargetSource::Description);
+    let died: Vec<_> = p
+        .incidents
+        .iter()
+        .filter(|i| i.kind == IncidentKind::ProcessDied)
+        .collect();
+    assert!(!died.is_empty(), "{:?}", p.incidents);
+    assert!(
+        died.iter()
+            .all(|i| i.target && i.process.as_deref() == Some("org.fit.trainer")),
+        "{:?}",
+        died
+    );
+    let kill = line_of(&b, "Killing 9100:org.fit.trainer");
+    let win = line_of(&b, "WIN DEATH: Window{7e934d");
+    assert!(
+        p.regions.iter().any(|r| r
+            .shown_ranges
+            .iter()
+            .any(|&(s, e)| (s <= kill && kill <= e) || (s <= win && win <= e))),
+        "{}",
+        p.markdown
+    );
+}
+
+#[test]
+fn shared_process_crash_is_not_guessed_as_target() {
+    let (g, b) = killed_app_logs();
+    let p = pack(&g, &b, ClueOptions::default());
+    assert_ne!(
+        p.target_app.as_ref().map(|t| t.package.as_str()),
+        Some("com.google.process.gapps")
+    );
+}
+
+#[test]
+fn anr_trace_subject_is_an_anr() {
+    let mut g = Log::new();
+    g.routine(300, 0);
+    let mut b = Log::new();
+    b.routine(200, 0);
+    let mut bad = b.s.clone();
+    bad.push_str("----- dumping ANR trace -----\n");
+    bad.push_str(
+        "Subject: Input dispatching timed out (a0f71a3 com.note.app/com.note.app.MainActivity is not responding. Waited 5001ms for MotionEvent).\n",
+    );
+    bad.push_str("RssHwmKb: 3059476\nRssKb: 2426500\n");
+    let p = pack(&g.s, &bad, ClueOptions::default());
+    let anr = p
+        .incidents
+        .iter()
+        .find(|i| i.kind == IncidentKind::Anr)
+        .unwrap_or_else(|| panic!("{:?}", p.incidents));
+    assert_eq!(anr.process.as_deref(), Some("com.note.app"));
+    assert_eq!(anr.start_line, line_of(&bad, "Subject: Input dispatching"));
+}

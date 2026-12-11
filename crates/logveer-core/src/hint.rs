@@ -698,11 +698,76 @@ fn detect_log_zone_offset_ms(bad: &IndexedLogFile) -> Option<i64> {
 /// Words of a package name too common to identify an app (`com`,
 /// `android`, ...): a description saying "android" names no app.
 const GENERIC_APP_WORDS: &[&str] = &[
-    "com", "org", "net", "io", "me", "dev", "app", "apps", "android", "google", "mobile", "system",
-    "service", "services", "crash", "crashes", "crashing", "phone", "device", "main", "client",
-    "lite", "pro", "plus", "debug", "release", "beta", "test", "sample", "samples", "ui", "core",
-    "the", "and", "with", "when", "after", "open", "opening",
+    "com",
+    "org",
+    "net",
+    "io",
+    "me",
+    "dev",
+    "app",
+    "apps",
+    "android",
+    "google",
+    "mobile",
+    "system",
+    "service",
+    "services",
+    "crash",
+    "crashes",
+    "crashing",
+    "phone",
+    "device",
+    "main",
+    "client",
+    "lite",
+    "pro",
+    "plus",
+    "debug",
+    "release",
+    "beta",
+    "test",
+    "sample",
+    "samples",
+    "ui",
+    "core",
+    "the",
+    "and",
+    "with",
+    "when",
+    "after",
+    "open",
+    "opening",
+    "process",
+    "processes",
 ];
+
+/// Android package names written in a problem description
+/// (`org.example.app`, also inside `(process: org.example.app:remote)`),
+/// lower-cased, in order of appearance. File names and web domains are not
+/// packages.
+pub fn packages_in(description: &str) -> Vec<String> {
+    const NOT_LAST: &[&str] = &[
+        "log", "txt", "zip", "gz", "tar", "apk", "aab", "so", "java", "kt", "xml", "json", "md",
+        "png", "jpg", "html", "com", "org", "net", "io", "dev", "app", "gradle", "kts", "yml",
+        "yaml", "toml", "cpp", "h", "c", "rs", "py", "js", "ts",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for tok in description.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
+        let tok = tok.trim_matches('.').to_ascii_lowercase();
+        let segs: Vec<&str> = tok.split('.').collect();
+        let ok = segs.len() >= 2
+            && tok.len() >= 7
+            && segs
+                .iter()
+                .all(|s| s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic())
+            && segs[0] != "www"
+            && !NOT_LAST.contains(segs.last().unwrap_or(&""));
+        if ok && !out.contains(&tok) {
+            out.push(tok);
+        }
+    }
+    out
+}
 
 /// Score how strongly a problem description names the app `package`
 /// (Android package / process name): 3 = the package itself, 2 = a
@@ -846,6 +911,20 @@ pub fn score_item_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_written_in_a_description() {
+        assert_eq!(
+            packages_in("Crash on a session (process: org.Cagnulen.qdomyoszwift:remote)"),
+            vec!["org.cagnulen.qdomyoszwift".to_owned()]
+        );
+        assert!(packages_in("see crash.log, e.g. www.example.com or Main.java").is_empty());
+        assert!(packages_in("Android 11, version 1.3.3").is_empty());
+        assert_eq!(
+            app_named_in("x (process: org.a.b)", "com.google.process.gapps"),
+            0
+        );
+    }
     use crate::drain::{Drain, DrainConfig};
     use crate::testutil::mock_file;
 
