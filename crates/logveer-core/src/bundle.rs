@@ -821,6 +821,65 @@ pub fn prepare_path_with_options(
     threshold: usize,
     decoders: &[DecoderRule],
 ) -> Result<PreparedInput> {
+    prepare_path_inner(path, threshold, decoders).map_err(|e| explain_error(path, e))
+}
+
+/// Name the file in an error, and say plainly when a compressed file is
+/// truncated or corrupt (the decoders' own messages, such as "incomplete
+/// deflate stream" or "Could not find EOCD", do not).
+fn explain_error(path: &Path, e: CoreError) -> CoreError {
+    use std::io::ErrorKind;
+    let shown = path.display();
+    let container = (|| {
+        let mut head = [0u8; 8];
+        let n = read_some(&mut File::open(path).ok()?, &mut head).ok()?;
+        let h = &head[..n];
+        Some(if is_gzip_magic(h) {
+            ("gzip", "gzip -t")
+        } else if is_xz_magic(h) {
+            ("xz", "xz -t")
+        } else if is_bz2_magic(h) {
+            ("bzip2", "bzip2 -t")
+        } else if is_zst_magic(h) {
+            ("zstd", "zstd -t")
+        } else if h.starts_with(b"PK\x03\x04") || h.starts_with(b"PK\x05\x06") {
+            ("zip", "unzip -t")
+        } else {
+            return None;
+        })
+    })();
+    match e {
+        CoreError::Io(io)
+            if matches!(io.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) =>
+        {
+            CoreError::Io(std::io::Error::new(io.kind(), format!("{shown}: {io}")))
+        }
+        CoreError::Io(_) | CoreError::Archive(_) if container.is_some() => {
+            let (kind, test) = container.expect("checked");
+            let msg = match &e {
+                CoreError::Io(io) => io.to_string(),
+                CoreError::Archive(m) => m.clone(),
+                other => other.to_string(),
+            };
+            CoreError::Archive(format!(
+                "{shown}: the {kind} file is truncated or corrupt ({msg}); \
+                 check it with `{test}`, or copy it again"
+            ))
+        }
+        CoreError::Io(io) => {
+            CoreError::Io(std::io::Error::new(io.kind(), format!("{shown}: {io}")))
+        }
+        CoreError::Archive(m) => CoreError::Archive(format!("{shown}: {m}")),
+        CoreError::Unsupported(m) => CoreError::Unsupported(format!("{shown}: {m}")),
+        other => other,
+    }
+}
+
+fn prepare_path_inner(
+    path: &Path,
+    threshold: usize,
+    decoders: &[DecoderRule],
+) -> Result<PreparedInput> {
     let display_name = path.display().to_string();
     if let Some(rule) = decoder::find_matching_rule(path, decoders) {
         let mut sw = SpoolWriter::new(threshold);
