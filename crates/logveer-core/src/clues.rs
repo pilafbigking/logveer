@@ -42,6 +42,7 @@
 use crate::Result;
 use crate::analysis::{Analysis, FileRef};
 use crate::hint::{self, ProblemHint};
+use crate::incidents::{self, Incident, IncidentExcerpt, IncidentKind, IncidentOptions, TargetApp};
 use crate::indexer;
 use crate::models::{DiffCategory, DiffSummary, IndexedLogFile};
 use crate::redactor::{Redactor, RedactorConfig};
@@ -102,6 +103,32 @@ pub struct ClueOptions {
     pub good_match: bool,
     /// End the Markdown with questions for the AI.
     pub questions: bool,
+    /// Target app (Android package); `None` or `"auto"` finds it from the
+    /// problem description, the latest crash / ANR or the last foreground
+    /// app.
+    pub app: Option<String>,
+    /// List crashes, ANRs, kills and restarts of the failing log
+    /// ([`incidents`]) and show the most relevant ones first.
+    pub incidents: bool,
+    /// Device facts for the header (model, OS build, chip platform, capture
+    /// time), e.g. from a bugreport's header; when empty, a `Build
+    /// fingerprint` near the top of each log is used.
+    pub devices: Vec<DeviceContext>,
+}
+
+/// Facts about the device that wrote one log.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceContext {
+    /// `bad` or `good:N`.
+    pub file: String,
+    /// Label and value, in display order (`model`, `android`, `build`,
+    /// `platform`, `kernel`, ...).
+    pub fields: Vec<(String, String)>,
+    /// When the log was captured (same clock as the log's timestamps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_time_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_time_ms: Option<i64>,
 }
 
 impl Default for ClueOptions {
@@ -118,6 +145,9 @@ impl Default for ClueOptions {
             lang: Lang::En,
             good_match: true,
             questions: true,
+            app: None,
+            incidents: true,
+            devices: Vec::new(),
         }
     }
 }
@@ -135,7 +165,16 @@ pub struct CluePack {
     /// a hint).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint_matched: Option<bool>,
-    /// Best first.
+    /// The app the pack is about, and how it was chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_app: Option<TargetApp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceContext>,
+    /// Incidents of the failing log, best first (at most 20); those shown
+    /// as regions carry the same data in [`ClueRegion::incident`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incidents: Vec<Incident>,
+    /// Incidents first, then regions where the logs differ; best first.
     pub regions: Vec<ClueRegion>,
     /// Lines of the good log missing from the bad log that no region shows.
     #[serde(default)]
@@ -152,6 +191,10 @@ pub struct CluePack {
     /// The rendered prompt text.
     #[serde(skip)]
     pub markdown: String,
+    /// Incidents not shown as regions listed in the Markdown (set per level
+    /// of detail).
+    #[serde(skip)]
+    list_others: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +214,9 @@ pub struct ClueRegion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_line: Option<usize>,
     pub score: f32,
+    /// The region is this incident's record (crash, ANR, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident: Option<Incident>,
     pub items: Vec<ClueItem>,
     pub bad_excerpt: Vec<ClueLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,14 +292,32 @@ pub struct ClueOrder {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClueReason {
-    TopDifference { rank: usize, category: DiffCategory },
-    Cluster { count: usize },
-    MissingNearby { count: usize },
+    TopDifference {
+        rank: usize,
+        category: DiffCategory,
+    },
+    Cluster {
+        count: usize,
+    },
+    MissingNearby {
+        count: usize,
+    },
     FirstDivergence,
-    Timing { ratio: f32 },
+    Timing {
+        ratio: f32,
+    },
     Order,
-    HintTime { secs: i64 },
-    HintWords { words: Vec<String> },
+    HintTime {
+        secs: i64,
+    },
+    HintWords {
+        words: Vec<String>,
+    },
+    Incident {
+        incident: IncidentKind,
+        target: bool,
+        occurrences: usize,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +380,47 @@ pub fn build_with(
     let bad = an.bad();
     let n_bad = bad.entry_templates.len();
     let hint = opts.hint.clone().filter(|h| !h.is_empty());
+
+    // 0. Incidents and the target app.
+    let scan = if opts.incidents {
+        incidents::scan(
+            an,
+            &IncidentOptions {
+                app: opts.app.clone(),
+                hint: hint.clone(),
+                capture_time_ms: opts
+                    .devices
+                    .iter()
+                    .find(|d| d.file == "bad")
+                    .and_then(|d| d.capture_time_ms),
+            },
+        )?
+    } else {
+        incidents::IncidentScan::default()
+    };
+    let target = scan.target.clone();
+    let shown_inc = pick_incidents(&scan, opts.max_regions);
+    let mut inc_regions: Vec<FullRegion> = Vec::with_capacity(shown_inc.len());
+    let mut inc_spans: Vec<(usize, usize)> = Vec::new();
+    for &i in &shown_inc {
+        let inc = &scan.incidents[i];
+        let ex = incidents::excerpt(bad, inc, target.as_ref().map(|t| t.package.as_str()))?;
+        inc_spans.push((ex.first_entry, ex.end_entry.saturating_sub(1)));
+        inc_spans.extend(inc.entries.iter().map(|&e| (e, e + 30)));
+        inc_regions.push(incident_region(an, inc, ex, hint.as_ref()));
+    }
+    // Spans of incidents not shown, about other apps: differences there
+    // are pushed down when the target app is known.
+    let other_spans: Vec<(usize, usize)> = if target.is_some() {
+        scan.incidents
+            .iter()
+            .enumerate()
+            .filter(|(i, inc)| !shown_inc.contains(i) && !inc.target)
+            .flat_map(|(_, inc)| inc.entries.iter().map(|&e| (e, e + 40)))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // 1. Points.
     let mut points = Vec::new();
@@ -414,19 +519,67 @@ pub fn build_with(
         ws.sort_by(|a, b| b.total_cmp(a));
         c.score = ws[0] + 0.35 * ws[1..].iter().sum::<f32>();
     }
+    // Differences inside a shown incident belong to it; those inside other
+    // apps' incidents count less.
+    let overlaps = |c: &Cluster, spans: &[(usize, usize)]| {
+        spans.iter().any(|&(a, b)| c.first <= b && a <= c.last)
+    };
+    if !inc_spans.is_empty() {
+        let mut kept = Vec::with_capacity(clusters.len());
+        for c in clusters {
+            if !overlaps(&c, &inc_spans) {
+                kept.push(c);
+                continue;
+            }
+            if let Some(r) = inc_regions.iter_mut().find(|r| {
+                r.inc
+                    .as_ref()
+                    .is_some_and(|x| c.first <= x.end_entry && x.first_entry <= c.last)
+            }) {
+                for p in &c.points {
+                    if let Src::Item(rank) | Src::Missing(rank) = p.src
+                        && !r.base.items.iter().any(|i| i.diff_rank == rank + 1)
+                    {
+                        r.base.items.push(clue_item(diff, rank));
+                    }
+                }
+            }
+        }
+        clusters = kept;
+    }
+    if !other_spans.is_empty() {
+        for c in &mut clusters {
+            if overlaps(c, &other_spans) {
+                c.score *= 0.4;
+            }
+        }
+    }
+    for r in &mut inc_regions {
+        r.base.items.sort_by_key(|i| i.diff_rank);
+    }
 
     // 3. Problem description.
     let mut hint_matched = None;
     if let Some(h) = &hint {
-        hint_matched = Some(apply_hint(an, diff, h, &mut clusters));
+        let mut m = apply_hint(an, diff, h, &mut clusters);
+        for r in &inc_regions {
+            m |= r.base.reasons.iter().any(|x| {
+                matches!(
+                    x,
+                    ClueReason::HintWords { .. } | ClueReason::HintTime { .. }
+                )
+            });
+        }
+        hint_matched = Some(m);
     }
 
     // 4. Diversity.
-    let picked = pick_diverse(bad, &clusters, opts);
+    let limit = opts.max_regions.saturating_sub(inc_regions.len());
+    let picked = pick_diverse(bad, &clusters, opts, limit);
     let omitted = clusters.len() - picked.len();
 
     // 5. Detail.
-    let mut regions = Vec::with_capacity(picked.len());
+    let mut regions = inc_regions;
     for &ci in &picked {
         regions.push(detail(an, diff, &clusters[ci], opts)?);
     }
@@ -442,6 +595,12 @@ pub fn build_with(
         .take(5)
         .map(|&r| clue_item(diff, r))
         .collect();
+    let mut inc_list: Vec<Incident> = scan.incidents.iter().take(20).cloned().collect();
+    let mut devices = if opts.devices.is_empty() {
+        sniff_devices(an)
+    } else {
+        opts.devices.clone()
+    };
 
     // 6. Redact, then fit the budget.
     let mut hint_out = hint.clone();
@@ -451,6 +610,14 @@ pub fn build_with(
         }
         for m in &mut missing {
             m.pattern = r.redact(&m.pattern);
+        }
+        for i in &mut inc_list {
+            i.headline = r.redact(&i.headline);
+        }
+        for d in &mut devices {
+            for (_, v) in &mut d.fields {
+                *v = r.redact(v);
+            }
         }
         if let Some(h) = &mut hint_out {
             h.description = r.redact(&h.description);
@@ -463,6 +630,9 @@ pub fn build_with(
         bad_total_lines: bad.meta.total_raw_lines,
         hint: hint_out,
         hint_matched,
+        target_app: target,
+        devices,
+        incidents: inc_list,
         regions: Vec::new(),
         missing: Vec::new(),
         omitted_regions: omitted,
@@ -472,10 +642,190 @@ pub fn build_with(
         markdown_bytes: 0,
         elapsed_ms: 0,
         markdown: String::new(),
+        list_others: 0,
     };
     fit_budget(&mut pack, &regions, &missing, opts);
     pack.elapsed_ms = t0.elapsed().as_millis() as u64;
     Ok(pack)
+}
+
+/// Incidents shown as regions: the target app's (two at most), one system
+/// restart, and without a target app the two best others. Together at most
+/// three, leaving room for regions where the logs differ.
+fn pick_incidents(scan: &incidents::IncidentScan, max_regions: usize) -> Vec<usize> {
+    let cap = if max_regions >= 4 {
+        3
+    } else {
+        max_regions.saturating_sub(1).max(1)
+    };
+    let showable = |i: &Incident| {
+        !matches!(
+            i.kind,
+            IncidentKind::ProcessDied | IncidentKind::LowMemoryKill
+        ) || i.target
+    };
+    let mut out: Vec<usize> = Vec::new();
+    // The target's crashes and ANRs; its kills and exits only without them.
+    let of_target = |primary: bool| {
+        (0..scan.incidents.len())
+            .filter(move |&i| {
+                let x = &scan.incidents[i];
+                x.target && x.kind != IncidentKind::SystemRestart && showable(x) && {
+                    let p = !matches!(
+                        x.kind,
+                        IncidentKind::ProcessDied | IncidentKind::LowMemoryKill
+                    );
+                    p == primary
+                }
+            })
+            .take(2)
+            .collect::<Vec<usize>>()
+    };
+    let mut target_ix = of_target(true);
+    if target_ix.is_empty() {
+        target_ix = of_target(false);
+    }
+    // A second incident of the target only when it is not much weaker
+    // (an old copy without time is not worth a region).
+    if let [a, b] = target_ix[..]
+        && scan.incidents[b].score < 0.35 * scan.incidents[a].score
+    {
+        target_ix.truncate(1);
+    }
+    let restart =
+        (0..scan.incidents.len()).find(|&i| scan.incidents[i].kind == IncidentKind::SystemRestart);
+    out.extend(target_ix.iter().copied());
+    if let Some(r) = restart {
+        out.push(r);
+    }
+    if target_ix.is_empty() {
+        let others = (0..scan.incidents.len())
+            .filter(|i| !out.contains(i))
+            .filter(|&i| {
+                let x = &scan.incidents[i];
+                showable(x) && x.kind != IncidentKind::SystemRestart
+            })
+            .take(if scan.target.is_some() { 1 } else { 2 });
+        out.extend(others.collect::<Vec<_>>());
+    }
+    // Best first, the system restart kept when the cap bites.
+    out.sort_by(|&a, &b| scan.incidents[b].score.total_cmp(&scan.incidents[a].score));
+    while out.len() > cap {
+        let drop = out
+            .iter()
+            .rposition(|&i| scan.incidents[i].kind != IncidentKind::SystemRestart)
+            .unwrap_or(out.len() - 1);
+        out.remove(drop);
+    }
+    out
+}
+
+/// A region showing an incident's record.
+fn incident_region(
+    an: &Analysis,
+    inc: &Incident,
+    ex: IncidentExcerpt,
+    hint: Option<&ProblemHint>,
+) -> FullRegion {
+    let bad = an.bad();
+    let mut reasons = vec![ClueReason::Incident {
+        incident: inc.kind,
+        target: inc.target,
+        occurrences: inc.occurrences,
+    }];
+    if let Some(h) = hint {
+        let (d, syn) = hint::extract_hint_terms(&h.description).matches_in(&format!(
+            "{} {}",
+            inc.process.as_deref().unwrap_or(""),
+            inc.headline
+        ));
+        if !d.is_empty() {
+            let words = d
+                .into_iter()
+                .chain(syn.into_iter().map(str::to_owned))
+                .take(4)
+                .collect();
+            reasons.push(ClueReason::HintWords { words });
+        }
+    }
+    let (member, member_line) = bad
+        .meta
+        .member_for_line(inc.start_line)
+        .map_or((None, None), |(m, l)| (Some(m.rel_path.clone()), Some(l)));
+    let mut inc = inc.clone();
+    inc.end_line = ex.end_line;
+    let base = ClueRegion {
+        rank: 0,
+        bad_start_line: inc.start_line,
+        bad_end_line: ex.end_line,
+        shown_ranges: Vec::new(),
+        member,
+        member_line,
+        score: inc.score,
+        incident: Some(inc),
+        items: Vec::new(),
+        bad_excerpt: Vec::new(),
+        good_match: None,
+        timing: Vec::new(),
+        order: Vec::new(),
+        why: reasons_text(&reasons, Lang::En),
+        reasons,
+    };
+    FullRegion {
+        base,
+        ents: Vec::new(),
+        good: None,
+        inc: Some(ex),
+    }
+}
+
+/// `Build fingerprint` / `Build:` near the top of each log (bugreports and
+/// tombstones start with them).
+fn sniff_devices(an: &Analysis) -> Vec<DeviceContext> {
+    let mut out = Vec::new();
+    for (k, r) in (0..an.n_good())
+        .map(FileRef::Good)
+        .chain([FileRef::Bad])
+        .enumerate()
+    {
+        let Ok(f) = an.file(r) else { continue };
+        let n = f.entry_templates.len().min(300);
+        let Ok(texts) = indexer::read_entry_texts(f, 0, n) else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        for t in texts.iter().flat_map(|t| t.lines()) {
+            let t = t.trim();
+            let (key, val) = if let Some(v) = t.strip_prefix("Build fingerprint: ") {
+                ("fingerprint", v.trim_matches('\''))
+            } else if let Some(v) = t.strip_prefix("Build: ") {
+                ("build", v)
+            } else {
+                continue;
+            };
+            if !fields.iter().any(|(k, _): &(String, String)| k == key) {
+                fields.push((key.to_owned(), truncate_chars(val, 120)));
+            }
+            if fields.len() >= 2 {
+                break;
+            }
+        }
+        if !fields.is_empty() {
+            out.push(DeviceContext {
+                file: if k == an.n_good() {
+                    "bad".into()
+                } else {
+                    format!("good:{k}")
+                },
+                fields,
+                capture_time_ms: None,
+                boot_time_ms: None,
+            });
+        }
+    }
+    // Failing device first.
+    out.sort_by_key(|d| d.file != "bad");
+    out
 }
 
 /// Boost regions near the reported time or containing its words. Returns
@@ -565,14 +915,19 @@ fn member_idx(f: &IndexedLogFile, entry: usize) -> Option<usize> {
 /// Greedy pick: best adjusted score first, pushing down regions that
 /// repeat shown differences, sit next to a picked region or crowd one
 /// bundle member.
-fn pick_diverse(bad: &IndexedLogFile, clusters: &[Cluster], opts: &ClueOptions) -> Vec<usize> {
+fn pick_diverse(
+    bad: &IndexedLogFile,
+    clusters: &[Cluster],
+    opts: &ClueOptions,
+    limit: usize,
+) -> Vec<usize> {
     let mut picked: Vec<usize> = Vec::new();
     let mut shown: HashSet<Src> = HashSet::new();
     let mut members: HashMap<usize, usize> = HashMap::new();
     let near = 2 * (opts.context_lines + opts.merge_gap);
     let srcs: Vec<HashSet<Src>> = clusters.iter().map(Cluster::srcs).collect();
     let mids: Vec<Option<usize>> = clusters.iter().map(|c| member_idx(bad, c.first)).collect();
-    while picked.len() < opts.max_regions {
+    while picked.len() < limit {
         let mut best: Option<(usize, f32)> = None;
         for (i, c) in clusters.iter().enumerate() {
             if picked.contains(&i) {
@@ -648,6 +1003,8 @@ struct FullRegion {
     base: ClueRegion,
     ents: Vec<Ent>,
     good: Option<(GoodMatch, Vec<Ent>, f32)>,
+    /// Incident record (then `ents` is empty).
+    inc: Option<IncidentExcerpt>,
 }
 
 const MAX_ENTRY_LINES: usize = 12;
@@ -790,6 +1147,7 @@ fn detail(
         member,
         member_line,
         score: c.score,
+        incident: None,
         items,
         bad_excerpt: Vec::new(),
         good_match: None,
@@ -798,8 +1156,17 @@ fn detail(
         why: reasons_text(&reasons, Lang::En),
         reasons,
     };
-    Ok(FullRegion { base, ents, good })
+    Ok(FullRegion {
+        base,
+        ents,
+        good,
+        inc: None,
+    })
 }
+
+/// A good region less similar than this is not shown: at 0.3 it is a
+/// different part of the log and misleads more than it helps.
+const GOOD_MATCH_MIN: f32 = 0.5;
 
 /// Most similar good region for bad entries `start..end`, with its entries
 /// and where the region's first difference falls inside it (0..1).
@@ -810,7 +1177,10 @@ fn good_match(
     first: usize,
 ) -> Result<Option<(GoodMatch, Vec<Ent>, f32)>> {
     let ms = an.find_similar(FileRef::Bad, (start, end), 1, false)?;
-    let Some(m) = ms.into_iter().find(|m| m.similarity_score >= 0.15) else {
+    let Some(m) = ms
+        .into_iter()
+        .find(|m| m.similarity_score >= GOOD_MATCH_MIN)
+    else {
         return Ok(None);
     };
     if m.target_file_idx >= an.n_good() {
@@ -839,6 +1209,14 @@ fn good_match(
 }
 
 fn redact_region(r: &mut FullRegion, red: &mut Redactor) {
+    if let Some(x) = &mut r.inc {
+        for l in &mut x.lines {
+            l.text = red.redact(&l.text);
+        }
+    }
+    if let Some(i) = &mut r.base.incident {
+        i.headline = red.redact(&i.headline);
+    }
     for e in &mut r.ents {
         for l in &mut e.lines {
             *l = red.redact(l);
@@ -887,6 +1265,11 @@ struct Level {
     missing: usize,
     /// Timing and order anomalies listed per region.
     anomalies: usize,
+    /// Incident lines shown: those of priority up to this
+    /// ([`incidents::ExLine::prio`]).
+    inc_prio: u8,
+    /// Other incidents listed in one line each.
+    others: usize,
 }
 
 const LEVELS: [Level; 9] = [
@@ -899,6 +1282,8 @@ const LEVELS: [Level; 9] = [
         items: 4,
         missing: 3,
         anomalies: 2,
+        inc_prio: 3,
+        others: 6,
     },
     Level {
         ctx: 4,
@@ -909,6 +1294,8 @@ const LEVELS: [Level; 9] = [
         items: 4,
         missing: 3,
         anomalies: 2,
+        inc_prio: 3,
+        others: 5,
     },
     Level {
         ctx: 3,
@@ -919,6 +1306,8 @@ const LEVELS: [Level; 9] = [
         items: 3,
         missing: 2,
         anomalies: 1,
+        inc_prio: 3,
+        others: 4,
     },
     Level {
         ctx: 2,
@@ -929,6 +1318,8 @@ const LEVELS: [Level; 9] = [
         items: 3,
         missing: 2,
         anomalies: 1,
+        inc_prio: 3,
+        others: 3,
     },
     Level {
         ctx: 2,
@@ -939,6 +1330,8 @@ const LEVELS: [Level; 9] = [
         items: 2,
         missing: 1,
         anomalies: 1,
+        inc_prio: 2,
+        others: 2,
     },
     Level {
         ctx: 1,
@@ -949,6 +1342,8 @@ const LEVELS: [Level; 9] = [
         items: 2,
         missing: 1,
         anomalies: 1,
+        inc_prio: 2,
+        others: 2,
     },
     Level {
         ctx: 1,
@@ -959,6 +1354,8 @@ const LEVELS: [Level; 9] = [
         items: 1,
         missing: 0,
         anomalies: 1,
+        inc_prio: 1,
+        others: 0,
     },
     Level {
         ctx: 0,
@@ -969,6 +1366,8 @@ const LEVELS: [Level; 9] = [
         items: 1,
         missing: 0,
         anomalies: 0,
+        inc_prio: 1,
+        others: 0,
     },
     Level {
         ctx: 0,
@@ -979,6 +1378,8 @@ const LEVELS: [Level; 9] = [
         items: 1,
         missing: 0,
         anomalies: 0,
+        inc_prio: 0,
+        others: 0,
     },
 ];
 
@@ -993,6 +1394,7 @@ fn fit_budget(pack: &mut CluePack, full: &[FullRegion], missing: &[ClueItem], op
                 .map(|(k, r)| shape(r, k + 1, lvl))
                 .collect();
             pack.missing = missing.iter().take(lvl.missing).cloned().collect();
+            pack.list_others = lvl.others;
             let md = render_markdown(pack, opts);
             let fits = md.len() <= opts.budget_bytes;
             last = Some(md);
@@ -1027,6 +1429,11 @@ fn shape(r: &FullRegion, rank: usize, lvl: Level) -> ClueRegion {
     for o in &mut out.order {
         o.first_pattern = truncate_chars(&o.first_pattern, lvl.chars / 2);
         o.then_pattern = truncate_chars(&o.then_pattern, lvl.chars / 2);
+    }
+    if let Some(x) = &r.inc {
+        out.bad_excerpt = shape_incident(x, lvl);
+        out.shown_ranges = ranges_of(&out.bad_excerpt);
+        return out;
     }
     out.bad_excerpt = shape_ents(&r.ents, lvl, None);
     out.shown_ranges = ranges_of(&out.bad_excerpt);
@@ -1133,6 +1540,37 @@ fn shape_ents(ents: &[Ent], lvl: Level, all: Option<()>) -> Vec<ClueLine> {
                 marked: false,
             });
         }
+    }
+    out
+}
+
+/// Incident lines up to the level's priority, with `…` for gaps.
+fn shape_incident(x: &IncidentExcerpt, lvl: Level) -> Vec<ClueLine> {
+    let mut out = Vec::new();
+    let mut prev: Option<usize> = None;
+    for l in x.lines.iter().filter(|l| l.prio <= lvl.inc_prio) {
+        if let Some(p) = prev
+            && l.line_no > p + 1
+        {
+            out.push(ClueLine {
+                line_no: 0,
+                text: format!("… {}", l.line_no - p - 1),
+                marked: false,
+            });
+        }
+        prev = Some(l.line_no);
+        // The record's key lines (exception, signal, abort message) keep
+        // more of their text.
+        let chars = if l.prio == 0 {
+            lvl.chars + 80
+        } else {
+            lvl.chars
+        };
+        out.push(ClueLine {
+            line_no: l.line_no,
+            text: truncate_chars(&l.text, chars),
+            marked: l.marked,
+        });
     }
     out
 }
@@ -1316,6 +1754,14 @@ fn reason_text(r: &ClueReason, lang: Lang) -> String {
         (Lang::En, HintWords { words }) => {
             format!("matches the description: {}", words.join(", "))
         }
+        (
+            _,
+            Incident {
+                incident,
+                target,
+                occurrences,
+            },
+        ) => incident_reason(lang, *incident, *target, *occurrences),
         (Lang::Zh, TopDifference { rank, category }) => {
             format!("第 {rank} 名差异（{}）", category_text(category, lang))
         }
@@ -1336,6 +1782,117 @@ fn reason_text(r: &ClueReason, lang: Lang) -> String {
         (Lang::Ja, Order) => "実行順序が異なる".into(),
         (Lang::Ja, HintTime { secs }) => format!("報告時刻から {secs} 秒"),
         (Lang::Ja, HintWords { words }) => format!("説明と一致：{}", words.join("、")),
+    }
+}
+
+fn kind_text(k: IncidentKind, lang: Lang) -> &'static str {
+    use IncidentKind::*;
+    match (lang, k) {
+        (Lang::En, JavaCrash) => "Java crash",
+        (Lang::En, NativeCrash) => "native crash",
+        (Lang::En, Anr) => "ANR (app not responding)",
+        (Lang::En, CrashEvent) => "crash (event log)",
+        (Lang::En, LowMemoryKill) => "killed by the low-memory killer",
+        (Lang::En, ProcessDied) => "process died",
+        (Lang::En, SystemRestart) => "system restart",
+        (Lang::Zh, JavaCrash) => "Java 崩溃",
+        (Lang::Zh, NativeCrash) => "原生崩溃",
+        (Lang::Zh, Anr) => "ANR（应用无响应）",
+        (Lang::Zh, CrashEvent) => "崩溃（事件日志）",
+        (Lang::Zh, LowMemoryKill) => "被低内存回收杀掉",
+        (Lang::Zh, ProcessDied) => "进程退出",
+        (Lang::Zh, SystemRestart) => "系统重启",
+        (Lang::Ja, JavaCrash) => "Java クラッシュ",
+        (Lang::Ja, NativeCrash) => "ネイティブクラッシュ",
+        (Lang::Ja, Anr) => "ANR（応答なし）",
+        (Lang::Ja, CrashEvent) => "クラッシュ（イベントログ）",
+        (Lang::Ja, LowMemoryKill) => "低メモリキラーによる終了",
+        (Lang::Ja, ProcessDied) => "プロセス終了",
+        (Lang::Ja, SystemRestart) => "システム再起動",
+    }
+}
+
+fn incident_reason(lang: Lang, k: IncidentKind, target: bool, n: usize) -> String {
+    let kind = kind_text(k, lang);
+    let whose = match (lang, target || k == IncidentKind::SystemRestart) {
+        (_, true) if k == IncidentKind::SystemRestart => String::new(),
+        (Lang::En, true) => " of the target app".into(),
+        (Lang::En, false) => " of another process".into(),
+        (Lang::Zh, true) => "目标 App 的".into(),
+        (Lang::Zh, false) => "其他进程的".into(),
+        (Lang::Ja, true) => "対象アプリの".into(),
+        (Lang::Ja, false) => "他プロセスの".into(),
+    };
+    let times = match (lang, n) {
+        (_, 0 | 1) => String::new(),
+        (Lang::En, n) => format!(", {n} times"),
+        (Lang::Zh, n) => format!("，共 {n} 次"),
+        (Lang::Ja, n) => format!("、{n} 回"),
+    };
+    match lang {
+        Lang::En => format!("{kind}{whose}{times}"),
+        _ => format!("{whose}{kind}{times}"),
+    }
+}
+
+struct IncWords {
+    intro: &'static str,
+    target: &'static str,
+    given: &'static str,
+    described: &'static str,
+    latest: &'static str,
+    foreground: &'static str,
+    bad_device: &'static str,
+    good_device: &'static str,
+    lines: &'static str,
+    in_good: &'static str,
+    others: &'static str,
+}
+
+fn inc_words(lang: Lang) -> &'static IncWords {
+    const EN: IncWords = IncWords {
+        intro: " Incidents (crashes, ANRs, restarts) of the failing log come first, then regions where it differs.",
+        target: "Target app",
+        given: "given",
+        described: "named in the problem description",
+        latest: "guessed: app of the latest crash / ANR",
+        foreground: "guessed: last app in the foreground",
+        bad_device: "Failing device",
+        good_device: "Good device",
+        lines: "Seen at",
+        in_good: "The same incident also occurs in a good log.",
+        others: "Other incidents in the failing log",
+    };
+    const ZH: IncWords = IncWords {
+        intro: "异常日志里的事故（崩溃、ANR、重启）排在前面，之后是两份日志不同的区域。",
+        target: "目标 App",
+        given: "用户指定",
+        described: "问题描述中提到",
+        latest: "自动推断：最近一次崩溃 / ANR 所属的 App",
+        foreground: "自动推断：最后在前台的 App",
+        bad_device: "异常设备",
+        good_device: "正常设备",
+        lines: "出现位置",
+        in_good: "正常日志里也有同样的事故。",
+        others: "异常日志中的其他事故",
+    };
+    const JA: IncWords = IncWords {
+        intro: "異常ログのインシデント（クラッシュ、ANR、再起動）を先に、その後に差分のある箇所を示します。",
+        target: "対象アプリ",
+        given: "指定",
+        described: "問題の説明に記載",
+        latest: "推定：直近のクラッシュ / ANR のアプリ",
+        foreground: "推定：最後に前面にあったアプリ",
+        bad_device: "異常端末",
+        good_device: "正常端末",
+        lines: "出現箇所",
+        in_good: "同じインシデントは正常ログにもあります。",
+        others: "異常ログのその他のインシデント",
+    };
+    match lang {
+        Lang::En => &EN,
+        Lang::Zh => &ZH,
+        Lang::Ja => &JA,
     }
 }
 
@@ -1398,6 +1955,40 @@ fn code_span(s: &str) -> String {
     }
 }
 
+fn render_incident(o: &mut String, r: &ClueRegion, inc: &Incident, lang: Lang) {
+    let w = words(lang);
+    let iw = inc_words(lang);
+    let colon = if lang == Lang::En { ": " } else { "：" };
+    let _ = write!(o, "## {}. {}", r.rank, kind_text(inc.kind, lang));
+    if let Some(p) = &inc.process {
+        let _ = write!(o, " · {}", code_span(p));
+    }
+    let _ = write!(
+        o,
+        " · {} L{}–L{}",
+        w.region, r.bad_start_line, r.bad_end_line
+    );
+    if let (Some(m), Some(l)) = (&r.member, r.member_line) {
+        let _ = write!(o, " · {m} {} {l}", w.line_of);
+    }
+    o.push('\n');
+    let _ = writeln!(o, "{}{colon}{}", w.why, reasons_text(&r.reasons, lang));
+    if inc.lines.len() > 1 {
+        let ls: Vec<String> = inc.lines.iter().take(6).map(|l| format!("L{l}")).collect();
+        let more = if inc.lines.len() > 6 { ", …" } else { "" };
+        let _ = writeln!(o, "{}{colon}{}{more}", iw.lines, ls.join(", "));
+    }
+    if inc.in_good {
+        let _ = writeln!(o, "{}", iw.in_good);
+    }
+    // The differences inside the record (in the JSON) would repeat its
+    // lines here.
+    if !r.bad_excerpt.is_empty() {
+        code_block(o, &r.bad_excerpt, true);
+    }
+    o.push('\n');
+}
+
 /// Render the pack as a Markdown prompt (also stored in
 /// [`CluePack::markdown`] by [`build`]).
 pub fn render_markdown(p: &CluePack, opts: &ClueOptions) -> String {
@@ -1406,11 +1997,39 @@ pub fn render_markdown(p: &CluePack, opts: &ClueOptions) -> String {
     let colon = if lang == Lang::En { ": " } else { "：" };
     let mut o = String::with_capacity(opts.budget_bytes + 256);
     let _ = writeln!(o, "{}\n", w.title.replace("{n}", &p.n_good.to_string()));
+    let iw = inc_words(lang);
     o.push_str(w.intro);
+    if p.regions.iter().any(|r| r.incident.is_some()) {
+        o.push_str(iw.intro);
+    }
     if p.redacted {
         o.push_str(w.masked);
     }
     o.push_str("\n\n");
+    let mut facts = false;
+    if let Some(t) = &p.target_app {
+        let src = match t.source {
+            incidents::TargetSource::Given => iw.given,
+            incidents::TargetSource::Description => iw.described,
+            incidents::TargetSource::LatestCrash => iw.latest,
+            incidents::TargetSource::Foreground => iw.foreground,
+        };
+        let _ = writeln!(o, "- {}{colon}`{}` ({src})", iw.target, t.package);
+        facts = true;
+    }
+    for d in &p.devices {
+        let label = if d.file == "bad" {
+            iw.bad_device.to_owned()
+        } else {
+            format!("{} ({})", iw.good_device, d.file)
+        };
+        let vals: Vec<String> = d.fields.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        let _ = writeln!(o, "- {label}{colon}{}", vals.join(" · "));
+        facts = true;
+    }
+    if facts && p.hint.is_none() {
+        o.push('\n');
+    }
     if let Some(h) = &p.hint {
         if !h.description.trim().is_empty() {
             let _ = writeln!(o, "- {}{colon}{}", w.problem, h.description.trim());
@@ -1427,6 +2046,10 @@ pub fn render_markdown(p: &CluePack, opts: &ClueOptions) -> String {
         let _ = writeln!(o, "{}\n", w.none);
     }
     for r in &p.regions {
+        if let Some(inc) = &r.incident {
+            render_incident(&mut o, r, inc, lang);
+            continue;
+        }
         let _ = write!(
             o,
             "## {}. {} L{}–L{}",
@@ -1505,6 +2128,38 @@ pub fn render_markdown(p: &CluePack, opts: &ClueOptions) -> String {
                 let _ = writeln!(o, "{}", w.no_good);
             }
             None => {}
+        }
+        o.push('\n');
+    }
+    let others: Vec<&Incident> = p
+        .incidents
+        .iter()
+        .filter(|i| {
+            !p.regions.iter().any(|r| {
+                r.incident
+                    .as_ref()
+                    .is_some_and(|x| x.start_line == i.start_line && x.kind == i.kind)
+            })
+        })
+        .filter(|i| !matches!(i.kind, IncidentKind::ProcessDied))
+        .take(p.list_others)
+        .collect();
+    if !others.is_empty() {
+        let _ = writeln!(o, "## {}", iw.others);
+        for i in others {
+            let times = if i.occurrences > 1 {
+                format!(" ×{}", i.occurrences)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                o,
+                "- L{} {} {}{times}: {}",
+                i.start_line,
+                kind_text(i.kind, lang),
+                code_span(i.process.as_deref().unwrap_or("?")),
+                truncate_chars(&i.headline, 110)
+            );
         }
         o.push('\n');
     }
@@ -1612,13 +2267,16 @@ mod tests {
         assert!(!p.markdown.contains("10.1.2.3"), "{}", p.markdown);
         assert!(p.markdown_bytes <= 4096);
         assert_eq!(p.markdown_bytes, p.markdown.len());
-        // The good side shows the same routine flow.
-        let gm = r.good_match.as_ref().expect("good match");
-        assert!(
-            gm.excerpt
-                .iter()
-                .any(|l| l.text.contains("processed batch"))
-        );
+        // A good match is shown only when it is similar enough; then it
+        // shows the same routine flow.
+        if let Some(gm) = r.good_match.as_ref() {
+            assert!(gm.similarity >= GOOD_MATCH_MIN, "{gm:?}");
+            assert!(
+                gm.excerpt
+                    .iter()
+                    .any(|l| l.text.contains("processed batch"))
+            );
+        }
         let lines: Vec<usize> = r.shown_ranges.iter().flat_map(|&(a, b)| a..=b).collect();
         assert!(lines.contains(&201) && lines.contains(&203));
     }

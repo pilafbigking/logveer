@@ -23,7 +23,7 @@ logveer — compare a bad log against good baselines
 
 USAGE:
   logveer diff --good <FILE> [--good <FILE>...] --bad <FILE> [--top N] [--mute ID,..] [--hint TEXT] [--hint-time TIME] [--hint-window SECS] [--domain D] [--json [--all-lines]]
-  logveer clues --good <FILE>... --bad <FILE> [--hint TEXT] [--time TIME] [--budget BYTES] [--regions N] [--context N] [--lang en|zh|ja] [--no-redact] [--json] [--out FILE]
+  logveer clues --good <FILE>... --bad <FILE> [--hint TEXT] [--time TIME] [--budget BYTES] [--regions N] [--context N] [--app PKG|auto] [--lang en|zh|ja] [--no-redact] [--json] [--out FILE]
   logveer export --good <FILE>... --bad <FILE> (--html <OUT> | --md <OUT> | --txt <OUT>) [--top N] [--mute ID,..] [--no-redact]
   logveer segments --good <FILE>... --bad <FILE> --source bad|good:N --lines START:END [--top K] [--include-self] [--json]
   logveer lines --good <FILE>... --bad <FILE> --file bad|good:N --from LINE [--limit N] [--module M]
@@ -56,6 +56,10 @@ clues: a few regions of the bad log where it differs, with the lines around
   into an AI chat (default 5 regions, at most 4096 bytes, redacted). --json
   gives the same as structured data (region line ranges for scripts).
   --time is the approximate time of the problem (\"14:03\", \"+90s\").
+  Crashes, ANRs, kills and restarts of the bad log are listed first, the
+  target app's on top. --app PKG names the target app (here it does not
+  filter entries); without it (or with --app auto) the app is taken from
+  the description, else the latest crash / ANR, else the last foreground app.
 
 --progress (diff, export, segments, lines): print to stderr when the files'
 lines are readable and how far the analysis is.
@@ -188,6 +192,12 @@ fn decoders_from_args(a: &Args) -> Result<Vec<logveer_core::decoder::DecoderRule
 }
 
 fn open(a: &Args) -> Result<Analysis, String> {
+    open_with(a, true)
+}
+
+/// `filter_apps`: `--app` filters entries (diff and the others); `clues`
+/// takes it as the target app instead and keeps every process.
+fn open_with(a: &Args, filter_apps: bool) -> Result<Analysis, String> {
     let good: Vec<PathBuf> = a.all("--good").into_iter().map(PathBuf::from).collect();
     if good.is_empty() {
         return Err("give at least one --good file".into());
@@ -195,7 +205,13 @@ fn open(a: &Args) -> Result<Analysis, String> {
     let bad = PathBuf::from(a.req("--bad")?);
     licensing::gate(&good, &bad)?;
     let mut opts = AnalysisOptions {
-        filter: filter(a)?,
+        filter: {
+            let mut f = filter(a)?;
+            if !filter_apps {
+                f.apps.clear();
+            }
+            f
+        },
         decoders: decoders_from_args(a)?,
         profile: a.one("--profile"),
         ..AnalysisOptions::default()
@@ -556,9 +572,10 @@ fn cmd_clues(args: &[String]) -> Result<(), String> {
         hint: cfg.hint.clone(),
         redact: !a.flag("--no-redact"),
         lang,
+        app: a.one("--app"),
         ..defaults
     };
-    let an = open(&a)?;
+    let an = open_with(&a, false)?;
     resolve_auto_domain(&a, &an, &mut cfg);
     let s = an.diff(&cfg);
     let pack = clues::build(&an, &s, &opts).map_err(|e| e.to_string())?;
