@@ -1,7 +1,6 @@
 //! `logveer` command line and local MCP server (SPEC.md §4).
 
 mod html;
-mod licensing;
 mod mcp;
 mod report;
 
@@ -31,11 +30,8 @@ USAGE:
   logveer redact [FILE|-] [--map]
   logveer sample --out <DIR> [--size-mb N] [--seed N]
   logveer mcp            (MCP server on stdio, for Claude Code / Cursor)
-  logveer license [--request-code | --install <LICENSE> [--cert <ACTIVATION>] | --remove]
 
-Free version: 1 good vs 1 bad log, each a plain file of at most 5 MB; no
-HTML export. Logveer Pro (activated in the desktop app, or with
-`logveer license`) removes the limits for the app, this command and MCP.
+Logveer is open source (Apache-2.0): no limits on file size, count or features.
 
 --domain D (diff, export): where the logs come from, to rank that field's failure
   lines higher and its routine chatter lower. One of: general (default), android,
@@ -78,7 +74,6 @@ fn main() -> ExitCode {
         Some("redact") => cmd_redact(&args[1..]),
         Some("sample") => cmd_sample(&args[1..]),
         Some("mcp") => mcp::serve().map_err(|e| e.to_string()),
-        Some("license") => cmd_license(&args[1..]),
         Some("-V" | "--version" | "version") => {
             println!("logveer {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -203,7 +198,6 @@ fn open_with(a: &Args, filter_apps: bool) -> Result<Analysis, String> {
         return Err("give at least one --good file".into());
     }
     let bad = PathBuf::from(a.req("--bad")?);
-    licensing::gate(&good, &bad)?;
     let mut opts = AnalysisOptions {
         filter: {
             let mut f = filter(a)?;
@@ -438,7 +432,6 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let md_out = a.one("--md");
     let txt_out = a.one("--txt");
     let (kind, out_str) = if let Some(p) = html_out {
-        licensing::require_pro("HTML report export")?;
         ("html", p)
     } else if let Some(p) = md_out {
         ("md", p)
@@ -895,68 +888,5 @@ fn cmd_sample(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     println!("wrote {}", tp.display());
-    Ok(())
-}
-
-fn cmd_license(args: &[String]) -> Result<(), String> {
-    use logveer_core::activation::{self, Standing};
-    let a = Args::parse(args)?;
-    if a.flag("--request-code") {
-        let dev = activation::device_id().map_err(|e| e.to_string())?;
-        println!("{}", activation::request_code(&dev));
-        println!(
-            "Open https://logveer-license.pilafbigking.com/offline on any device with internet,\n\
-             paste this code and your license, then run:\n  logveer license --install <LICENSE> --cert <LVA1-...>"
-        );
-        return Ok(());
-    }
-    if a.flag("--remove") {
-        activation::forget_all().map_err(|e| e.to_string())?;
-        println!(
-            "removed the license from this computer (deactivate it in the app to free the slot)"
-        );
-        return Ok(());
-    }
-    if let Some(key) = a.one("--install") {
-        logveer_core::license::verify(&key).map_err(|e| e.to_string())?;
-        activation::save_key(&key).map_err(|e| e.to_string())?;
-        if let Some(cert) = a.one("--cert") {
-            activation::save_cert(&cert).map_err(|e| e.to_string())?;
-        }
-    }
-    let s = activation::current(licensing::build_time());
-    let day = |t: u32| {
-        let d = t as i64 / 86_400;
-        // civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
-        let z = d + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let dd = doy - (153 * mp + 2) / 5 + 1;
-        let mm = if mp < 10 { mp + 3 } else { mp - 9 };
-        let yy = yoe + era * 400 + i64::from(mm <= 2);
-        format!("{yy:04}-{mm:02}-{dd:02}")
-    };
-    match &s {
-        Standing::Free => println!("Logveer free version (no license on this computer)"),
-        Standing::Pro(l) => println!(
-            "Logveer Pro, license {}…, updates until {}",
-            &l.license_id[..8],
-            l.updates_until.map_or_else(|| "forever".into(), day)
-        ),
-        Standing::NeedsActivation(l) => println!(
-            "license {}… is saved but not activated on this computer.\n\
-             Activate it in the desktop app, or offline: logveer license --request-code",
-            &l.license_id[..8]
-        ),
-        Standing::UpdatesEnded(l) => println!(
-            "license {}… covers builds up to {}; this build is newer, so it runs as the free version",
-            &l.license_id[..8],
-            l.updates_until.map_or_else(String::new, day)
-        ),
-        Standing::Revoked(l) => println!("license {}… has been revoked", &l.license_id[..8]),
-    }
     Ok(())
 }
