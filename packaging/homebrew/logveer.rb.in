@@ -7,9 +7,17 @@ class Logveer < Formula
   version "@VERSION@"
   license "Apache-2.0"
 
+  # One universal binary serves both Mac architectures; Homebrew style only allows
+  # url/sha256 inside on_arm / on_intel here.
   on_macos do
-    url "https://github.com/pilafbigking/logveer/releases/download/v@VERSION@/logveer-@VERSION@-macos-universal.zip"
-    sha256 "@SHA_MACOS@"
+    on_arm do
+      url "https://github.com/pilafbigking/logveer/releases/download/v@VERSION@/logveer-@VERSION@-macos-universal.zip"
+      sha256 "@SHA_MACOS@"
+    end
+    on_intel do
+      url "https://github.com/pilafbigking/logveer/releases/download/v@VERSION@/logveer-@VERSION@-macos-universal.zip"
+      sha256 "@SHA_MACOS@"
+    end
   end
 
   on_linux do
