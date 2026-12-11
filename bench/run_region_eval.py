@@ -41,6 +41,23 @@ Datasets (each skipped when its data is missing):
              (good vendor -> bad vendor) and fault kind. `bugreport_crashlist`
              is the reference rule: the first 5 FATAL EXCEPTION / Fatal signal /
              ANR in lines of the bad log in file order, each +-CTX lines.
+  dualphone  the dual-phone silent-fault golden set
+             (bench/results/dualphone-labels-2026-12-11.json, recorded with
+             bench/android/lf_dual.ps1 on a Qualcomm and a MediaTek phone; logs
+             in ../logfork-data/android/dualphone): whole-device logcat
+             (`dualphone`; copies without the recorder's own `adbd ... am start`
+             line, which names the fault flag) and filtered to the test app (`dualphone_app`: copies
+             keeping the app's pid from `Start proc` plus lines naming the
+             package, since `clues --app` names the target app without
+             filtering; fault lines follow by their hash); grouped by scenario, same/cross phone,
+             direction and class (silent / control / good-vs-good). With
+             both sources, `dualphone_pack` adds per pair what the K5_B4096
+             pack says: region scores (false positives on good-vs-good pairs)
+             and whether the vanished lines of missing/noise are listed.
+             `--datasets dualphone_single` runs the same cases with an empty
+             good log (`dualphone_single`, `dualphone_app_single`) and, when
+             run together with `dualphone`, prints paired vs single-file
+             coverage and the silent pairs only the paired run covers.
 
     python3 -I bench/run_region_eval.py --out bench/results/region-eval-<date>.json
 """
@@ -71,6 +88,11 @@ HUMAN = [os.path.join(BENCH, "results", f"human-labels-large-dev{s}-2026-12-10.j
 COMPAR = os.path.join(BENCH, "results", "comparability-labels-2026-12-10.json")
 XPLAT = os.path.join(BENCH, "results", "xplatform-labels-2026-12-10.json")
 BUGREPORT = os.path.join(BENCH, "results", "bugreport-labels-2026-12-11.json")
+DUALPHONE = os.environ.get("DUALPHONE_LABELS") or os.path.join(BENCH, "results", "dualphone-labels-2026-12-11.json")
+DUALPHONE_ROOT = os.environ.get("DUALPHONE_ROOT") or os.path.join(DATA, "android", "dualphone")
+PROBE_PKG = "dev.logveer.probe"
+HIGH_SCORE = 1.0  # a clue region at or above this counts as "high-score" on good-vs-good pairs
+VANISHED = {"missing": re.compile(r"sync committed|feed shown"), "noise": re.compile(r"token refreshed")}
 
 CTX = 5
 LINE_CAP = 512
@@ -490,6 +512,113 @@ def crashlist_case(case, k=K0):
     return row
 
 
+LOGCAT_PID = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s")
+
+
+# adbd logs the recorder's own launch command, which carries the fault flag
+# ("--ez fault true"): a harness artifact that real logs do not have.
+LAUNCH_CMD = re.compile(r" adbd\s*: .*am start -n " + re.escape(PROBE_PKG))
+
+
+def app_only(src, dst, pkg=PROBE_PKG, keep_all=False):
+    """Copy of a threadtime logcat without the recorder's launch-command lines;
+    unless keep_all, only the app's process (pid from `Start proc <pid>:pkg`)
+    and other lines naming the package."""
+    if os.path.exists(dst):
+        return dst
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    start = re.compile(r"Start proc (\d+):" + re.escape(pkg) + r"[/ ]")
+    text = open(src, encoding="utf-8", errors="replace", newline="").read().split("\n")
+    if text and text[-1] == "":
+        text.pop()
+    pids = {m.group(1) for t in text for m in [start.search(t)] if m}
+    with open(dst + ".tmp", "w", encoding="utf-8", newline="") as o:
+        for t in text:
+            if LAUNCH_CMD.search(t):
+                continue
+            m = LOGCAT_PID.match(t)
+            if keep_all or (m and m.group(1) in pids) or pkg in t:
+                o.write(t.rstrip("\r") + "\n")
+    os.replace(dst + ".tmp", dst)
+    return dst
+
+
+def dualphone_cases(app, tmp=None, single=False):
+    if not (os.path.exists(DUALPHONE) and os.path.isdir(DUALPHONE_ROOT)):
+        return []
+    cases = []
+    for p in json.load(open(DUALPHONE))["pairs"]:
+        g = dict(p["groups"])
+        g["scenario_pairing"] = f"{g['scenario']}/{g['pairing']}"
+        g["class_pairing"] = f"{g['class']}/{g['pairing']}"
+        good, bad = os.path.join(DUALPHONE_ROOT, p["good"]), os.path.join(DUALPHONE_ROOT, p["bad"])
+        sub = "dualphone_app" if app else "dualphone"
+        good = app_only(good, os.path.join(tmp, sub, p["good"]), keep_all=not app)
+        bad = app_only(bad, os.path.join(tmp, sub, p["bad"]), keep_all=not app)
+        if single:
+            good = os.path.join(tmp, "empty.log")
+            open(good, "a").close()
+        cases.append({"key": p["key"], "good": good, "bad": bad, "fault": p["fault"], "groups": g})
+    return cases
+
+
+def pair_vs_single(paired, single, key=f"K{K0}_B{B0}", n="N5"):
+    """Per scenario/pairing: covered with the good log vs with an empty one."""
+    sg = {r["key"]: r for r in single if "score" in r}
+    both = [(r, sg[r["key"]]) for r in paired if "score" in r and r["key"] in sg]
+    out = {}
+    for g in sorted({r["groups"]["scenario_pairing"] for r, _ in both}) + ["silent/same", "silent/cross", "silent/all"]:
+        if g.startswith("silent/"):
+            pr = [(a, b) for a, b in both if a["groups"]["class"] == "silent"
+                  and (g == "silent/all" or a["groups"]["pairing"] == g.split("/")[1])]
+        else:
+            pr = [(a, b) for a, b in both if a["groups"]["scenario_pairing"] == g]
+        p = [a["score"][key][n] for a, _ in pr]
+        q = [b["score"][key][n] for _, b in pr]
+        out[g] = {"n": len(pr), "paired": sum(p), "single": sum(q),
+                  "paired_only": sum(x and not y for x, y in zip(p, q)),
+                  "single_only": sum(y and not x for x, y in zip(p, q))}
+    return out
+
+
+def dualphone_pack(case):
+    """What the K5_B4096 clue pack of one pair says beyond line coverage."""
+    cmd = ["clues", "--json", "--regions", str(K0), "--budget", str(B0), *case.get("extra", ()),
+           "--good", case["good"], "--bad", case["bad"]]
+    v, err = run_json(cmd)
+    row = {"key": case["key"], "groups": case["groups"]}
+    if err:
+        row["error"] = err
+        return row
+    scores = [round(r.get("score", 0.0), 3) for r in v.get("regions") or []]
+    row.update(regions=len(scores), scores=scores, high=sum(x >= HIGH_SCORE for x in scores),
+               total_differences=v.get("total_differences"), incidents=len(v.get("incidents") or []))
+    pat = VANISHED.get(case["groups"]["scenario"])
+    if pat:
+        shown = [it["pattern"] for r in v.get("regions") or [] for it in r.get("items") or []]
+        row["vanished_in_regions"] = any(pat.search(x) for x in shown)
+        row["vanished_in_missing"] = any(pat.search(it.get("pattern", "")) for it in v.get("missing") or [])
+        row["vanished_in_markdown"] = row["vanished_in_regions"] or row["vanished_in_missing"]
+    return row
+
+
+def pack_summary(rows):
+    out = {}
+    for d in ("scenario_pairing", "class_pairing"):
+        for g in sorted({r["groups"][d] for r in rows}):
+            rs = [r for r in rows if r["groups"][d] == g and "error" not in r]
+            if not rs:
+                continue
+            x = {"n": len(rs), "high_mean": round(statistics.mean(r["high"] for r in rs), 2),
+                 "high_max": max(r["high"] for r in rs), "high_le2": sum(r["high"] <= 2 for r in rs),
+                 "top_score_median": statistics.median([r["scores"][0] if r["scores"] else 0 for r in rs]),
+                 "total_differences_median": statistics.median(r["total_differences"] or 0 for r in rs)}
+            if any("vanished_in_markdown" in r for r in rs):
+                x["vanished_reported"] = sum(r.get("vanished_in_markdown", False) for r in rs)
+            out[f"{d}={g}"] = x
+    return out
+
+
 # ---------------------------------------------------------------- main
 
 def run_all(cases, source, jobs, prep=None):
@@ -533,6 +662,16 @@ def main():
             rows_all["bugreport_pkg"] = run_all(bugreport_cases(True), a.source, a.jobs, prep=bugreport_truth)
             with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
                 rows_all["bugreport_crashlist"] = list(ex.map(crashlist_case, bugreport_cases(False)))
+        packs = {}
+        if "dualphone_single" in want:
+            for name, app in (("dualphone_single", False), ("dualphone_app_single", True)):
+                rows_all[name] = run_all(dualphone_cases(app, tmp, single=True), a.source, a.jobs, prep=bugreport_truth)
+        if "dualphone" in want:
+            for name, app in (("dualphone", False), ("dualphone_app", True)):
+                cs = dualphone_cases(app, tmp)
+                rows_all[name] = run_all(cs, a.source, a.jobs, prep=bugreport_truth)
+                with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+                    packs[name] = list(ex.map(dualphone_pack, cs))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     summ = {}
@@ -544,6 +683,8 @@ def main():
         if len(groups) > 1 or name.startswith(("issues", "xplatform")):
             summ[name]["by_group"] = {g: summarize([r for r in rows if r.get("group") == g]) for g in groups}
         dims = sorted({d for r in rows for d in r.get("groups") or {}})
+        if name.startswith("dualphone"):
+            dims = ["class_pairing", "scenario_pairing"]
         if dims:
             summ[name]["by_group"] = {f"{d}={g}": summarize([r for r in rows if (r.get("groups") or {}).get(d) == g])
                                       for d in dims for g in sorted({(r.get("groups") or {}).get(d) for r in rows})}
@@ -555,7 +696,26 @@ def main():
         for g, gs in (s.get("by_group") or {}).items():
             print(table(f"  {name}/{g}", gs))
         print()
+    for name, rows in packs.items():
+        ps = pack_summary(rows)
+        summ[name]["pack"] = ps
+        print(f"{name}: K{K0}_B{B0} pack, regions with score >= {HIGH_SCORE} (high) and vanished lines reported")
+        for g, x in ps.items():
+            print(f"  {g:34} n={x['n']:3} high mean {x['high_mean']:4} max {x['high_max']} (<=2: {x['high_le2']})"
+                  f"  top score med {x['top_score_median']:.2f}  diffs med {x['total_differences_median']}"
+                  + (f"  vanished reported {x['vanished_reported']}" if "vanished_reported" in x else ""))
+        print()
+    for name in ("dualphone", "dualphone_app"):
+        if name in rows_all and name + "_single" in rows_all:
+            cmp_ = pair_vs_single(rows_all[name], rows_all[name + "_single"])
+            summ[name]["pair_vs_single"] = cmp_
+            print(f"{name}: paired vs single-file (empty good log), K{K0}_B{B0}, +-5 lines")
+            for g, x in cmp_.items():
+                print(f"  {g:18} n={x['n']:3}  paired {x['paired']:3}  single {x['single']:3}"
+                      f"  only paired {x['paired_only']:3}  only single {x['single_only']:3}")
+            print()
     report["summary"] = summ
+    report["packs"] = packs
     report["cases"] = {n: [{k: v for k, v in r.items()} for r in rows] for n, rows in rows_all.items()}
     if a.out:
         json.dump(report, open(a.out, "w"), indent=1)

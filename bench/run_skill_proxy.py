@@ -145,6 +145,15 @@ def load(want, tmp):
                 for c, t in zip(cs, ex.map(_truth, cs)):
                     c["truth"], c["relocated"], c["lost"] = t
             sets[name] = cs
+    if "dualphone" in want:
+        for name, app in (("dualphone", False), ("dualphone_app", True)):
+            cs = R.dualphone_cases(app, tmp)  # _app: the proxy reads the same app-only copy
+            with concurrent.futures.ProcessPoolExecutor(6) as ex:
+                for c, t in zip(cs, ex.map(_truth, cs)):
+                    c["truth"], c["relocated"], c["lost"] = t
+            for c in cs:
+                c["group"] = c["groups"]["scenario_pairing"]
+            sets[name] = cs
     return sets
 
 
@@ -203,6 +212,8 @@ def main():
             if r["key"] not in lvs:
                 continue
             g = (r.get("groups") or {}).get("fault") or r.get("group")
+            if name.startswith("dualphone"):
+                g = r["groups"]["scenario_pairing"]
             if g:
                 groups.setdefault(g, []).append((r["score"][KEY]["N5"], lvs[r["key"]]["score"][KEY]["N5"]))
         for g, ps in sorted(groups.items()):

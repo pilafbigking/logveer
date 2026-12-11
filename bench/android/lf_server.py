@@ -4,6 +4,9 @@
     python lf_server.py --status 200    # good runs
     python lf_server.py --status 503    # bad runs: every request fails
 
+Any path with `flaky=1` is answered 503 whatever --status says (the
+"flow" mode's retry-storm scenario, bench/android/lf_dual.ps1).
+
 Listens on 127.0.0.1:18080 only; the phone reaches it through
 `adb reverse tcp:18080 tcp:18080`. Serves made-up data.
 """
@@ -21,12 +24,17 @@ def main():
 
     class Feed(BaseHTTPRequestHandler):
         def do_GET(self):
-            if a.status >= 500:
+            if "flaky=1" in self.path:
+                code = 503
+                body = json.dumps({"error": "busy", "retry_after": 1}).encode()
+            elif a.status >= 500:
+                code = a.status
                 body = json.dumps({"error": "upstream timeout", "retry_after": 30}).encode()
             else:
                 items = [{"id": i, "title": f"item {i}"} for i in range(20)]
+                code = a.status
                 body = json.dumps({"items": items}).encode()
-            self.send_response(a.status)
+            self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

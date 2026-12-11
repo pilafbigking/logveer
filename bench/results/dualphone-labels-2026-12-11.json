@@ -1,0 +1,6081 @@
+{
+ "description": "Pairs and fault lines for the dual-phone silent-fault benchmark.",
+ "devices": {
+  "mtk": {
+   "model": "25060RK16C",
+   "platform": "mt6991",
+   "soc": "Mediatek",
+   "android": "17"
+  },
+  "qcom": {
+   "model": "SM-F9460",
+   "platform": "kalama",
+   "soc": "QTI",
+   "android": "16"
+  }
+ },
+ "truth_patterns": {
+  "missing": "PrSync\\s*: sync data received",
+  "order": "PrAuth\\s*: client ready|PrConfig\\s*: store loaded",
+  "slow": "PrCache\\s*: warm (start|done)",
+  "retry": "PrNet\\s*: GET /v1/profile status=\\d+, retry",
+  "noise": "PrAuth\\s*: token refresh requested",
+  "degrade": "PrRender\\s*: frame stats|PrUpload\\s*: chunk",
+  "crash": "AndroidRuntime\\s*: ",
+  "same": null
+ },
+ "pairs": [
+  {
+   "key": "missing/mtk0-mtk0",
+   "good": "mtk/missing/good0.log",
+   "bad": "mtk/missing/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1922,
+      1922
+     ],
+     "sha1": "8469d20c3a5e52ee"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/mtk1-mtk1",
+   "good": "mtk/missing/good1.log",
+   "bad": "mtk/missing/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1837,
+      1837
+     ],
+     "sha1": "4c9773d7a4efe5d1"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/mtk2-mtk2",
+   "good": "mtk/missing/good2.log",
+   "bad": "mtk/missing/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1878,
+      1878
+     ],
+     "sha1": "8808ac63252a90e0"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/mtk0-qcom0",
+   "good": "mtk/missing/good0.log",
+   "bad": "qcom/missing/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1469,
+      1469
+     ],
+     "sha1": "2d46144823c42587"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/mtk1-qcom1",
+   "good": "mtk/missing/good1.log",
+   "bad": "qcom/missing/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1426,
+      1426
+     ],
+     "sha1": "af7807aaed2c3410"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/mtk2-qcom2",
+   "good": "mtk/missing/good2.log",
+   "bad": "qcom/missing/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1450,
+      1450
+     ],
+     "sha1": "707ff884401fb983"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/qcom0-mtk0",
+   "good": "qcom/missing/good0.log",
+   "bad": "mtk/missing/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1922,
+      1922
+     ],
+     "sha1": "8469d20c3a5e52ee"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/qcom1-mtk1",
+   "good": "qcom/missing/good1.log",
+   "bad": "mtk/missing/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1837,
+      1837
+     ],
+     "sha1": "4c9773d7a4efe5d1"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/qcom2-mtk2",
+   "good": "qcom/missing/good2.log",
+   "bad": "mtk/missing/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1878,
+      1878
+     ],
+     "sha1": "8808ac63252a90e0"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/qcom0-qcom0",
+   "good": "qcom/missing/good0.log",
+   "bad": "qcom/missing/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1469,
+      1469
+     ],
+     "sha1": "2d46144823c42587"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/qcom1-qcom1",
+   "good": "qcom/missing/good1.log",
+   "bad": "qcom/missing/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1426,
+      1426
+     ],
+     "sha1": "af7807aaed2c3410"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "missing/qcom2-qcom2",
+   "good": "qcom/missing/good2.log",
+   "bad": "qcom/missing/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1450,
+      1450
+     ],
+     "sha1": "707ff884401fb983"
+    }
+   ],
+   "groups": {
+    "scenario": "missing",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/mtk0-mtk0",
+   "good": "mtk/order/good0.log",
+   "bad": "mtk/order/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1291,
+      1292
+     ],
+     "sha1": "864f849911424385"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/mtk1-mtk1",
+   "good": "mtk/order/good1.log",
+   "bad": "mtk/order/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1248,
+      1249
+     ],
+     "sha1": "b5503c88721b4efe"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/mtk2-mtk2",
+   "good": "mtk/order/good2.log",
+   "bad": "mtk/order/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1213,
+      1214
+     ],
+     "sha1": "26b507bdbb2ee992"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/mtk0-qcom0",
+   "good": "mtk/order/good0.log",
+   "bad": "qcom/order/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1073,
+      1074
+     ],
+     "sha1": "2fadf030041892d7"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/mtk1-qcom1",
+   "good": "mtk/order/good1.log",
+   "bad": "qcom/order/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1289,
+      1290
+     ],
+     "sha1": "a6eecc9fb2c05312"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/mtk2-qcom2",
+   "good": "mtk/order/good2.log",
+   "bad": "qcom/order/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1047,
+      1048
+     ],
+     "sha1": "68504a5249bc997a"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/qcom0-mtk0",
+   "good": "qcom/order/good0.log",
+   "bad": "mtk/order/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1291,
+      1292
+     ],
+     "sha1": "864f849911424385"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/qcom1-mtk1",
+   "good": "qcom/order/good1.log",
+   "bad": "mtk/order/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1248,
+      1249
+     ],
+     "sha1": "b5503c88721b4efe"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/qcom2-mtk2",
+   "good": "qcom/order/good2.log",
+   "bad": "mtk/order/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1213,
+      1214
+     ],
+     "sha1": "26b507bdbb2ee992"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/qcom0-qcom0",
+   "good": "qcom/order/good0.log",
+   "bad": "qcom/order/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1073,
+      1074
+     ],
+     "sha1": "2fadf030041892d7"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/qcom1-qcom1",
+   "good": "qcom/order/good1.log",
+   "bad": "qcom/order/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1289,
+      1290
+     ],
+     "sha1": "a6eecc9fb2c05312"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "order/qcom2-qcom2",
+   "good": "qcom/order/good2.log",
+   "bad": "qcom/order/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1047,
+      1048
+     ],
+     "sha1": "68504a5249bc997a"
+    }
+   ],
+   "groups": {
+    "scenario": "order",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/mtk0-mtk0",
+   "good": "mtk/slow/good0.log",
+   "bad": "mtk/slow/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1996,
+      1996
+     ],
+     "sha1": "2f656980cdd7d846"
+    },
+    {
+     "lines": [
+      2164,
+      2164
+     ],
+     "sha1": "e16121dfbe2f8d62"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/mtk1-mtk1",
+   "good": "mtk/slow/good1.log",
+   "bad": "mtk/slow/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      2020,
+      2020
+     ],
+     "sha1": "bf036c934a0c9c44"
+    },
+    {
+     "lines": [
+      2178,
+      2178
+     ],
+     "sha1": "2e27e2bae335facd"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/mtk2-mtk2",
+   "good": "mtk/slow/good2.log",
+   "bad": "mtk/slow/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      2006,
+      2006
+     ],
+     "sha1": "f8323cc2391817be"
+    },
+    {
+     "lines": [
+      2154,
+      2154
+     ],
+     "sha1": "3bad265cfcb51cad"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/mtk0-qcom0",
+   "good": "mtk/slow/good0.log",
+   "bad": "qcom/slow/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1338,
+      1338
+     ],
+     "sha1": "cf7040e214e2024f"
+    },
+    {
+     "lines": [
+      1470,
+      1470
+     ],
+     "sha1": "178288de37c353e7"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/mtk1-qcom1",
+   "good": "mtk/slow/good1.log",
+   "bad": "qcom/slow/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1450,
+      1450
+     ],
+     "sha1": "a65b1eb150a4c2bf"
+    },
+    {
+     "lines": [
+      1575,
+      1575
+     ],
+     "sha1": "631cf55c3670482d"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/mtk2-qcom2",
+   "good": "mtk/slow/good2.log",
+   "bad": "qcom/slow/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1676,
+      1676
+     ],
+     "sha1": "b2c8d04b6edcc7b0"
+    },
+    {
+     "lines": [
+      1966,
+      1966
+     ],
+     "sha1": "bf62bdd7406c06cc"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/qcom0-mtk0",
+   "good": "qcom/slow/good0.log",
+   "bad": "mtk/slow/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1996,
+      1996
+     ],
+     "sha1": "2f656980cdd7d846"
+    },
+    {
+     "lines": [
+      2164,
+      2164
+     ],
+     "sha1": "e16121dfbe2f8d62"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/qcom1-mtk1",
+   "good": "qcom/slow/good1.log",
+   "bad": "mtk/slow/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      2020,
+      2020
+     ],
+     "sha1": "bf036c934a0c9c44"
+    },
+    {
+     "lines": [
+      2178,
+      2178
+     ],
+     "sha1": "2e27e2bae335facd"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/qcom2-mtk2",
+   "good": "qcom/slow/good2.log",
+   "bad": "mtk/slow/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      2006,
+      2006
+     ],
+     "sha1": "f8323cc2391817be"
+    },
+    {
+     "lines": [
+      2154,
+      2154
+     ],
+     "sha1": "3bad265cfcb51cad"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/qcom0-qcom0",
+   "good": "qcom/slow/good0.log",
+   "bad": "qcom/slow/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1338,
+      1338
+     ],
+     "sha1": "cf7040e214e2024f"
+    },
+    {
+     "lines": [
+      1470,
+      1470
+     ],
+     "sha1": "178288de37c353e7"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/qcom1-qcom1",
+   "good": "qcom/slow/good1.log",
+   "bad": "qcom/slow/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1450,
+      1450
+     ],
+     "sha1": "a65b1eb150a4c2bf"
+    },
+    {
+     "lines": [
+      1575,
+      1575
+     ],
+     "sha1": "631cf55c3670482d"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "slow/qcom2-qcom2",
+   "good": "qcom/slow/good2.log",
+   "bad": "qcom/slow/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1676,
+      1676
+     ],
+     "sha1": "b2c8d04b6edcc7b0"
+    },
+    {
+     "lines": [
+      1966,
+      1966
+     ],
+     "sha1": "bf62bdd7406c06cc"
+    }
+   ],
+   "groups": {
+    "scenario": "slow",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/mtk0-mtk0",
+   "good": "mtk/retry/good0.log",
+   "bad": "mtk/retry/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1818,
+      1818
+     ],
+     "sha1": "767b2cfc72c8085d"
+    },
+    {
+     "lines": [
+      1821,
+      1821
+     ],
+     "sha1": "2d365671f8b526ad"
+    },
+    {
+     "lines": [
+      1832,
+      1832
+     ],
+     "sha1": "bd30a5ed31521580"
+    },
+    {
+     "lines": [
+      1868,
+      1868
+     ],
+     "sha1": "cb453d6daea3fb53"
+    },
+    {
+     "lines": [
+      1879,
+      1879
+     ],
+     "sha1": "a374d62afec1b937"
+    },
+    {
+     "lines": [
+      1883,
+      1883
+     ],
+     "sha1": "dc1d7920453efea6"
+    },
+    {
+     "lines": [
+      1886,
+      1886
+     ],
+     "sha1": "94704422dce8fa09"
+    },
+    {
+     "lines": [
+      1889,
+      1889
+     ],
+     "sha1": "31b9a827c030079a"
+    },
+    {
+     "lines": [
+      1921,
+      1921
+     ],
+     "sha1": "721baed34fca6bea"
+    },
+    {
+     "lines": [
+      1931,
+      1931
+     ],
+     "sha1": "36674cf549683d22"
+    },
+    {
+     "lines": [
+      1934,
+      1934
+     ],
+     "sha1": "07efb96eb6232405"
+    },
+    {
+     "lines": [
+      1937,
+      1937
+     ],
+     "sha1": "0537af5150098e76"
+    },
+    {
+     "lines": [
+      1953,
+      1953
+     ],
+     "sha1": "983540147bdfbb46"
+    },
+    {
+     "lines": [
+      1959,
+      1959
+     ],
+     "sha1": "cd6e33d7716e170e"
+    },
+    {
+     "lines": [
+      1963,
+      1963
+     ],
+     "sha1": "9ead7911e6659519"
+    },
+    {
+     "lines": [
+      1998,
+      1998
+     ],
+     "sha1": "6d0fff96aad3adbc"
+    },
+    {
+     "lines": [
+      2009,
+      2009
+     ],
+     "sha1": "e8ed19152dbb4b09"
+    },
+    {
+     "lines": [
+      2012,
+      2012
+     ],
+     "sha1": "943e51ab885ccc5b"
+    },
+    {
+     "lines": [
+      2016,
+      2016
+     ],
+     "sha1": "c9bed518a9c1a327"
+    },
+    {
+     "lines": [
+      2019,
+      2019
+     ],
+     "sha1": "fc1ad213ef411760"
+    },
+    {
+     "lines": [
+      2022,
+      2022
+     ],
+     "sha1": "593ae57d15e70dc6"
+    },
+    {
+     "lines": [
+      2025,
+      2025
+     ],
+     "sha1": "659ce685592448f8"
+    },
+    {
+     "lines": [
+      2037,
+      2037
+     ],
+     "sha1": "a5b5ec5ed8060901"
+    },
+    {
+     "lines": [
+      2046,
+      2046
+     ],
+     "sha1": "64efae9ccd90b6d4"
+    },
+    {
+     "lines": [
+      2062,
+      2062
+     ],
+     "sha1": "d611ad126c61f8f9"
+    },
+    {
+     "lines": [
+      2067,
+      2067
+     ],
+     "sha1": "2fd5b11a9adc9917"
+    },
+    {
+     "lines": [
+      2077,
+      2077
+     ],
+     "sha1": "92d6d257f572840e"
+    },
+    {
+     "lines": [
+      2086,
+      2086
+     ],
+     "sha1": "5693613f92219cb9"
+    },
+    {
+     "lines": [
+      2091,
+      2091
+     ],
+     "sha1": "ea7fe4be01034c02"
+    },
+    {
+     "lines": [
+      2100,
+      2100
+     ],
+     "sha1": "72a1b004f46fe547"
+    },
+    {
+     "lines": [
+      2111,
+      2111
+     ],
+     "sha1": "566be491c6c738fa"
+    },
+    {
+     "lines": [
+      2117,
+      2117
+     ],
+     "sha1": "69e006e0fc2b0af3"
+    },
+    {
+     "lines": [
+      2126,
+      2126
+     ],
+     "sha1": "baa12b4ca122c27a"
+    },
+    {
+     "lines": [
+      2161,
+      2161
+     ],
+     "sha1": "46192a0a04464512"
+    },
+    {
+     "lines": [
+      2164,
+      2164
+     ],
+     "sha1": "3437a00fab9a127b"
+    },
+    {
+     "lines": [
+      2169,
+      2169
+     ],
+     "sha1": "a3a78ec08df7be0b"
+    },
+    {
+     "lines": [
+      2172,
+      2172
+     ],
+     "sha1": "118eae45224016b2"
+    },
+    {
+     "lines": [
+      2178,
+      2178
+     ],
+     "sha1": "f3b29b13b6e94f1c"
+    },
+    {
+     "lines": [
+      2184,
+      2184
+     ],
+     "sha1": "97937659bd08fa11"
+    },
+    {
+     "lines": [
+      2187,
+      2187
+     ],
+     "sha1": "0bcdd4af57e2d4b5"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/mtk1-mtk1",
+   "good": "mtk/retry/good1.log",
+   "bad": "mtk/retry/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1930,
+      1930
+     ],
+     "sha1": "d2570c4a4ad3880d"
+    },
+    {
+     "lines": [
+      1951,
+      1951
+     ],
+     "sha1": "b3dd37e73b896dc5"
+    },
+    {
+     "lines": [
+      1958,
+      1958
+     ],
+     "sha1": "b5a3ad50daec564b"
+    },
+    {
+     "lines": [
+      1968,
+      1968
+     ],
+     "sha1": "64526ec495751329"
+    },
+    {
+     "lines": [
+      1997,
+      1997
+     ],
+     "sha1": "3268567900874f95"
+    },
+    {
+     "lines": [
+      2000,
+      2000
+     ],
+     "sha1": "12b9f196a1261d87"
+    },
+    {
+     "lines": [
+      2034,
+      2034
+     ],
+     "sha1": "339a923dae457de1"
+    },
+    {
+     "lines": [
+      2042,
+      2042
+     ],
+     "sha1": "c11c6f516cca3b08"
+    },
+    {
+     "lines": [
+      2045,
+      2045
+     ],
+     "sha1": "6058ba64e13f1995"
+    },
+    {
+     "lines": [
+      2048,
+      2048
+     ],
+     "sha1": "78c99fa83ef9e79f"
+    },
+    {
+     "lines": [
+      2058,
+      2058
+     ],
+     "sha1": "ff87863d743c35f3"
+    },
+    {
+     "lines": [
+      2062,
+      2062
+     ],
+     "sha1": "1bdf4515a24fc257"
+    },
+    {
+     "lines": [
+      2095,
+      2095
+     ],
+     "sha1": "14a1248b65082c25"
+    },
+    {
+     "lines": [
+      2108,
+      2108
+     ],
+     "sha1": "9bc2dcfa24e7edff"
+    },
+    {
+     "lines": [
+      2114,
+      2114
+     ],
+     "sha1": "9355bf99ab02273f"
+    },
+    {
+     "lines": [
+      2118,
+      2118
+     ],
+     "sha1": "58237cfe0a5d842d"
+    },
+    {
+     "lines": [
+      2126,
+      2126
+     ],
+     "sha1": "1ae0c3a4267fa32b"
+    },
+    {
+     "lines": [
+      2129,
+      2129
+     ],
+     "sha1": "411c6e9f5654d411"
+    },
+    {
+     "lines": [
+      2138,
+      2138
+     ],
+     "sha1": "c9a2412591944b24"
+    },
+    {
+     "lines": [
+      2146,
+      2146
+     ],
+     "sha1": "f998747370ca4c7d"
+    },
+    {
+     "lines": [
+      2163,
+      2163
+     ],
+     "sha1": "5a61b892658058cd"
+    },
+    {
+     "lines": [
+      2168,
+      2168
+     ],
+     "sha1": "d1ace976d91b8460"
+    },
+    {
+     "lines": [
+      2177,
+      2177
+     ],
+     "sha1": "7cfca6c55b5ffe78"
+    },
+    {
+     "lines": [
+      2187,
+      2187
+     ],
+     "sha1": "5f6b183836ae337a"
+    },
+    {
+     "lines": [
+      2198,
+      2198
+     ],
+     "sha1": "ac7a48c594da5112"
+    },
+    {
+     "lines": [
+      2208,
+      2208
+     ],
+     "sha1": "c5da704302de57d1"
+    },
+    {
+     "lines": [
+      2222,
+      2222
+     ],
+     "sha1": "f3db91b768065e35"
+    },
+    {
+     "lines": [
+      2229,
+      2229
+     ],
+     "sha1": "02310fb02307b4ca"
+    },
+    {
+     "lines": [
+      2239,
+      2239
+     ],
+     "sha1": "391aa11b9b95654b"
+    },
+    {
+     "lines": [
+      2248,
+      2248
+     ],
+     "sha1": "993f17343fd677dd"
+    },
+    {
+     "lines": [
+      2254,
+      2254
+     ],
+     "sha1": "57d807866fe11d2d"
+    },
+    {
+     "lines": [
+      2264,
+      2264
+     ],
+     "sha1": "7a7fcab448363a58"
+    },
+    {
+     "lines": [
+      2277,
+      2277
+     ],
+     "sha1": "28f81fcb51434113"
+    },
+    {
+     "lines": [
+      2283,
+      2283
+     ],
+     "sha1": "7cc59bfa1873ac54"
+    },
+    {
+     "lines": [
+      2293,
+      2293
+     ],
+     "sha1": "4d44655809d6167f"
+    },
+    {
+     "lines": [
+      2300,
+      2300
+     ],
+     "sha1": "ad9ab5fb605a7fd2"
+    },
+    {
+     "lines": [
+      2309,
+      2309
+     ],
+     "sha1": "adc575dcb4030c62"
+    },
+    {
+     "lines": [
+      2321,
+      2321
+     ],
+     "sha1": "91338704b348e617"
+    },
+    {
+     "lines": [
+      2359,
+      2359
+     ],
+     "sha1": "cfcc36fe53cb543c"
+    },
+    {
+     "lines": [
+      2371,
+      2371
+     ],
+     "sha1": "f0a6d43a19d6658d"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/mtk2-mtk2",
+   "good": "mtk/retry/good2.log",
+   "bad": "mtk/retry/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1832,
+      1832
+     ],
+     "sha1": "350d86907677bc3f"
+    },
+    {
+     "lines": [
+      1836,
+      1836
+     ],
+     "sha1": "586913b78092d171"
+    },
+    {
+     "lines": [
+      1842,
+      1842
+     ],
+     "sha1": "b3d0df61eec30565"
+    },
+    {
+     "lines": [
+      1872,
+      1872
+     ],
+     "sha1": "2c40ac8cffc77549"
+    },
+    {
+     "lines": [
+      1886,
+      1886
+     ],
+     "sha1": "9e7ad48120d36d84"
+    },
+    {
+     "lines": [
+      1890,
+      1890
+     ],
+     "sha1": "7418fbc8e244b168"
+    },
+    {
+     "lines": [
+      1894,
+      1894
+     ],
+     "sha1": "8387344777ff2678"
+    },
+    {
+     "lines": [
+      1900,
+      1900
+     ],
+     "sha1": "4f37b9cb0c05adfc"
+    },
+    {
+     "lines": [
+      1904,
+      1904
+     ],
+     "sha1": "598e0388ade9e41a"
+    },
+    {
+     "lines": [
+      1907,
+      1907
+     ],
+     "sha1": "bd41930951bb72ff"
+    },
+    {
+     "lines": [
+      1916,
+      1916
+     ],
+     "sha1": "5aeee0c05fa85425"
+    },
+    {
+     "lines": [
+      1922,
+      1922
+     ],
+     "sha1": "d099684ad70e2647"
+    },
+    {
+     "lines": [
+      1941,
+      1941
+     ],
+     "sha1": "0d87275c954d09c1"
+    },
+    {
+     "lines": [
+      1950,
+      1950
+     ],
+     "sha1": "fa88a296736e1f5c"
+    },
+    {
+     "lines": [
+      1961,
+      1961
+     ],
+     "sha1": "967542138b281d63"
+    },
+    {
+     "lines": [
+      1970,
+      1970
+     ],
+     "sha1": "fe7fac6051456718"
+    },
+    {
+     "lines": [
+      1975,
+      1975
+     ],
+     "sha1": "26422f0769d6ccfb"
+    },
+    {
+     "lines": [
+      1991,
+      1991
+     ],
+     "sha1": "752de6f215248093"
+    },
+    {
+     "lines": [
+      2001,
+      2001
+     ],
+     "sha1": "98b50689e083d45d"
+    },
+    {
+     "lines": [
+      2037,
+      2037
+     ],
+     "sha1": "c65484b7fe0f4731"
+    },
+    {
+     "lines": [
+      2049,
+      2049
+     ],
+     "sha1": "5a7af1b524a4d18e"
+    },
+    {
+     "lines": [
+      2052,
+      2052
+     ],
+     "sha1": "8ebb45216b832ec5"
+    },
+    {
+     "lines": [
+      2055,
+      2055
+     ],
+     "sha1": "da2368a58d28c93e"
+    },
+    {
+     "lines": [
+      2062,
+      2062
+     ],
+     "sha1": "3a64b0529abd4343"
+    },
+    {
+     "lines": [
+      2072,
+      2072
+     ],
+     "sha1": "b1ddd7d0982fbff7"
+    },
+    {
+     "lines": [
+      2081,
+      2081
+     ],
+     "sha1": "b64cf6b6416b68d9"
+    },
+    {
+     "lines": [
+      2116,
+      2116
+     ],
+     "sha1": "d2a1d7bc5f1d7f62"
+    },
+    {
+     "lines": [
+      2120,
+      2120
+     ],
+     "sha1": "5c7bad880f7e4ebd"
+    },
+    {
+     "lines": [
+      2123,
+      2123
+     ],
+     "sha1": "4855f1b7b31646fd"
+    },
+    {
+     "lines": [
+      2126,
+      2126
+     ],
+     "sha1": "673995017749d2f8"
+    },
+    {
+     "lines": [
+      2129,
+      2129
+     ],
+     "sha1": "9b112e32c8f5a7e6"
+    },
+    {
+     "lines": [
+      2133,
+      2133
+     ],
+     "sha1": "5e603e684cbabac8"
+    },
+    {
+     "lines": [
+      2140,
+      2140
+     ],
+     "sha1": "02c759a27c037c3b"
+    },
+    {
+     "lines": [
+      2146,
+      2146
+     ],
+     "sha1": "668082082e6db94b"
+    },
+    {
+     "lines": [
+      2155,
+      2155
+     ],
+     "sha1": "fffd809194d5de72"
+    },
+    {
+     "lines": [
+      2162,
+      2162
+     ],
+     "sha1": "72c27454da7dd68e"
+    },
+    {
+     "lines": [
+      2196,
+      2196
+     ],
+     "sha1": "b6de398840bc1463"
+    },
+    {
+     "lines": [
+      2207,
+      2207
+     ],
+     "sha1": "e9659bff0280550f"
+    },
+    {
+     "lines": [
+      2210,
+      2210
+     ],
+     "sha1": "bb8ac4fa4c88671d"
+    },
+    {
+     "lines": [
+      2225,
+      2225
+     ],
+     "sha1": "225c6176d7eb8601"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/mtk0-qcom0",
+   "good": "mtk/retry/good0.log",
+   "bad": "qcom/retry/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1195,
+      1196
+     ],
+     "sha1": "91ab7be8aaef88aa"
+    },
+    {
+     "lines": [
+      1198,
+      1199
+     ],
+     "sha1": "61f859e3eaea6d1b"
+    },
+    {
+     "lines": [
+      1201,
+      1201
+     ],
+     "sha1": "f90387fb12eabd03"
+    },
+    {
+     "lines": [
+      1205,
+      1205
+     ],
+     "sha1": "9fbb4f1b2671e28f"
+    },
+    {
+     "lines": [
+      1217,
+      1218
+     ],
+     "sha1": "e1fc3c5dda3b1858"
+    },
+    {
+     "lines": [
+      1220,
+      1220
+     ],
+     "sha1": "3d8a34e7394499d1"
+    },
+    {
+     "lines": [
+      1223,
+      1223
+     ],
+     "sha1": "36c86c81341fe246"
+    },
+    {
+     "lines": [
+      1225,
+      1226
+     ],
+     "sha1": "7c10de3d717caa15"
+    },
+    {
+     "lines": [
+      1236,
+      1236
+     ],
+     "sha1": "f178d08a4e55fadb"
+    },
+    {
+     "lines": [
+      1242,
+      1242
+     ],
+     "sha1": "868f1dbf4ee72cca"
+    },
+    {
+     "lines": [
+      1278,
+      1278
+     ],
+     "sha1": "9e7c4f011353f407"
+    },
+    {
+     "lines": [
+      1304,
+      1304
+     ],
+     "sha1": "9fd064a65e816e3b"
+    },
+    {
+     "lines": [
+      1323,
+      1323
+     ],
+     "sha1": "49b4936291863b4c"
+    },
+    {
+     "lines": [
+      1330,
+      1330
+     ],
+     "sha1": "4952fcc4924edc10"
+    },
+    {
+     "lines": [
+      1337,
+      1337
+     ],
+     "sha1": "ef0b2a342bca956b"
+    },
+    {
+     "lines": [
+      1348,
+      1349
+     ],
+     "sha1": "efcfc243ccf6aa06"
+    },
+    {
+     "lines": [
+      1351,
+      1351
+     ],
+     "sha1": "3d0b63949aec35b9"
+    },
+    {
+     "lines": [
+      1358,
+      1360
+     ],
+     "sha1": "7569b4e7433671e2"
+    },
+    {
+     "lines": [
+      1370,
+      1371
+     ],
+     "sha1": "9e2adff7dc56c041"
+    },
+    {
+     "lines": [
+      1373,
+      1374
+     ],
+     "sha1": "2c2eef3129fd1b5e"
+    },
+    {
+     "lines": [
+      1376,
+      1377
+     ],
+     "sha1": "1a1bff365a8be400"
+    },
+    {
+     "lines": [
+      1388,
+      1388
+     ],
+     "sha1": "69693cd50e83a4c5"
+    },
+    {
+     "lines": [
+      1394,
+      1394
+     ],
+     "sha1": "b8b397255c35534e"
+    },
+    {
+     "lines": [
+      1408,
+      1408
+     ],
+     "sha1": "de09c7aec07e1ca4"
+    },
+    {
+     "lines": [
+      1412,
+      1412
+     ],
+     "sha1": "1fd2421a0dcdaccb"
+    },
+    {
+     "lines": [
+      1428,
+      1428
+     ],
+     "sha1": "7e5bf23e3def7f96"
+    },
+    {
+     "lines": [
+      1430,
+      1430
+     ],
+     "sha1": "47e0a787e3eff231"
+    },
+    {
+     "lines": [
+      1437,
+      1437
+     ],
+     "sha1": "b0909a88fcfa622f"
+    },
+    {
+     "lines": [
+      1442,
+      1443
+     ],
+     "sha1": "d8552d41931e1e6f"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/mtk1-qcom1",
+   "good": "mtk/retry/good1.log",
+   "bad": "qcom/retry/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1267,
+      1267
+     ],
+     "sha1": "50e5c6e37b852d69"
+    },
+    {
+     "lines": [
+      1272,
+      1272
+     ],
+     "sha1": "f92a1b214f0718d6"
+    },
+    {
+     "lines": [
+      1278,
+      1278
+     ],
+     "sha1": "90d4e64de16891d3"
+    },
+    {
+     "lines": [
+      1280,
+      1280
+     ],
+     "sha1": "a53d381b81937451"
+    },
+    {
+     "lines": [
+      1285,
+      1285
+     ],
+     "sha1": "8d947296e6f2bcfb"
+    },
+    {
+     "lines": [
+      1301,
+      1301
+     ],
+     "sha1": "29fda0cfaa71c89c"
+    },
+    {
+     "lines": [
+      1309,
+      1309
+     ],
+     "sha1": "08fb70cde05ecef6"
+    },
+    {
+     "lines": [
+      1315,
+      1315
+     ],
+     "sha1": "d697832b7d99bb02"
+    },
+    {
+     "lines": [
+      1320,
+      1320
+     ],
+     "sha1": "c607b478ef7e6e80"
+    },
+    {
+     "lines": [
+      1322,
+      1322
+     ],
+     "sha1": "1462237814aa6a81"
+    },
+    {
+     "lines": [
+      1327,
+      1327
+     ],
+     "sha1": "068c83dc9f142e9e"
+    },
+    {
+     "lines": [
+      1341,
+      1341
+     ],
+     "sha1": "601936b68893ee43"
+    },
+    {
+     "lines": [
+      1346,
+      1346
+     ],
+     "sha1": "0d861abf82574e71"
+    },
+    {
+     "lines": [
+      1352,
+      1352
+     ],
+     "sha1": "5bda4d27de11ccdd"
+    },
+    {
+     "lines": [
+      1355,
+      1355
+     ],
+     "sha1": "26e85b4bb9471c54"
+    },
+    {
+     "lines": [
+      1380,
+      1380
+     ],
+     "sha1": "69c87035898f3f3a"
+    },
+    {
+     "lines": [
+      1399,
+      1399
+     ],
+     "sha1": "174ca9c49bb2f688"
+    },
+    {
+     "lines": [
+      1413,
+      1413
+     ],
+     "sha1": "e70242a65d127aea"
+    },
+    {
+     "lines": [
+      1418,
+      1418
+     ],
+     "sha1": "03a683b5ab91937b"
+    },
+    {
+     "lines": [
+      1424,
+      1424
+     ],
+     "sha1": "8e4c95651bfba2e2"
+    },
+    {
+     "lines": [
+      1429,
+      1429
+     ],
+     "sha1": "df89509f34bcdf8e"
+    },
+    {
+     "lines": [
+      1435,
+      1435
+     ],
+     "sha1": "9b252db53a34d7d9"
+    },
+    {
+     "lines": [
+      1440,
+      1441
+     ],
+     "sha1": "846d39e000adbac7"
+    },
+    {
+     "lines": [
+      1457,
+      1457
+     ],
+     "sha1": "88d0e7ade2f17fc3"
+    },
+    {
+     "lines": [
+      1462,
+      1462
+     ],
+     "sha1": "336903d1b291a046"
+    },
+    {
+     "lines": [
+      1467,
+      1467
+     ],
+     "sha1": "ddf3e7c4299b3637"
+    },
+    {
+     "lines": [
+      1474,
+      1475
+     ],
+     "sha1": "c51e5ada959eacbf"
+    },
+    {
+     "lines": [
+      1480,
+      1480
+     ],
+     "sha1": "3ca8675bfbcea5a7"
+    },
+    {
+     "lines": [
+      1494,
+      1494
+     ],
+     "sha1": "dad080f6b81c027a"
+    },
+    {
+     "lines": [
+      1501,
+      1502
+     ],
+     "sha1": "92404f9dcf4b0ea2"
+    },
+    {
+     "lines": [
+      1508,
+      1508
+     ],
+     "sha1": "1aaccebfb28aa800"
+    },
+    {
+     "lines": [
+      1530,
+      1530
+     ],
+     "sha1": "217405e577b8a9d8"
+    },
+    {
+     "lines": [
+      1550,
+      1550
+     ],
+     "sha1": "59548987c2227478"
+    },
+    {
+     "lines": [
+      1565,
+      1566
+     ],
+     "sha1": "850de051c2bcac3c"
+    },
+    {
+     "lines": [
+      1616,
+      1616
+     ],
+     "sha1": "dcfcf577269b42c7"
+    },
+    {
+     "lines": [
+      1653,
+      1653
+     ],
+     "sha1": "e8e4604edc2a6a31"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/mtk2-qcom2",
+   "good": "mtk/retry/good2.log",
+   "bad": "qcom/retry/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1962,
+      1962
+     ],
+     "sha1": "9efcd1b88853a477"
+    },
+    {
+     "lines": [
+      1964,
+      1964
+     ],
+     "sha1": "acc20d3f1b3e9ceb"
+    },
+    {
+     "lines": [
+      1967,
+      1967
+     ],
+     "sha1": "78b7d83f3cec3693"
+    },
+    {
+     "lines": [
+      1974,
+      1974
+     ],
+     "sha1": "e6559340ebb0ddac"
+    },
+    {
+     "lines": [
+      1984,
+      1985
+     ],
+     "sha1": "63cf3ec7e2aecab5"
+    },
+    {
+     "lines": [
+      1988,
+      1991
+     ],
+     "sha1": "54912064cb137603"
+    },
+    {
+     "lines": [
+      1999,
+      1999
+     ],
+     "sha1": "17acf4f7ba8e3514"
+    },
+    {
+     "lines": [
+      2009,
+      2010
+     ],
+     "sha1": "fcd54a0eac78b384"
+    },
+    {
+     "lines": [
+      2012,
+      2012
+     ],
+     "sha1": "db8e213d605654fe"
+    },
+    {
+     "lines": [
+      2016,
+      2016
+     ],
+     "sha1": "b6e5d05c3e57eba3"
+    },
+    {
+     "lines": [
+      2035,
+      2035
+     ],
+     "sha1": "a515f28761704661"
+    },
+    {
+     "lines": [
+      2037,
+      2037
+     ],
+     "sha1": "6ea81eadd9ae0fdc"
+    },
+    {
+     "lines": [
+      2077,
+      2077
+     ],
+     "sha1": "f090adaf787279b6"
+    },
+    {
+     "lines": [
+      2088,
+      2088
+     ],
+     "sha1": "092c3743c4a0180c"
+    },
+    {
+     "lines": [
+      2107,
+      2108
+     ],
+     "sha1": "f98430206c181ef6"
+    },
+    {
+     "lines": [
+      2110,
+      2110
+     ],
+     "sha1": "3c5a093bc7a4289e"
+    },
+    {
+     "lines": [
+      2114,
+      2114
+     ],
+     "sha1": "f510c2697cb32510"
+    },
+    {
+     "lines": [
+      2124,
+      2126
+     ],
+     "sha1": "05b40f13d3160704"
+    },
+    {
+     "lines": [
+      2128,
+      2128
+     ],
+     "sha1": "aff93d3d706c3b0c"
+    },
+    {
+     "lines": [
+      2130,
+      2130
+     ],
+     "sha1": "a98a35c947fd6c9d"
+    },
+    {
+     "lines": [
+      2134,
+      2134
+     ],
+     "sha1": "6a4253d531ddad6b"
+    },
+    {
+     "lines": [
+      2138,
+      2138
+     ],
+     "sha1": "e78bb2cfdf37835f"
+    },
+    {
+     "lines": [
+      2152,
+      2152
+     ],
+     "sha1": "78a54c087085c8d0"
+    },
+    {
+     "lines": [
+      2162,
+      2162
+     ],
+     "sha1": "3a21e8dcda29debd"
+    },
+    {
+     "lines": [
+      2164,
+      2164
+     ],
+     "sha1": "03e0205362f70285"
+    },
+    {
+     "lines": [
+      2167,
+      2167
+     ],
+     "sha1": "19f7f91e466d12a4"
+    },
+    {
+     "lines": [
+      2185,
+      2185
+     ],
+     "sha1": "93f36138ffe281b5"
+    },
+    {
+     "lines": [
+      2190,
+      2190
+     ],
+     "sha1": "a50c8587f105c3b5"
+    },
+    {
+     "lines": [
+      2235,
+      2236
+     ],
+     "sha1": "7cdc75a686b58a83"
+    },
+    {
+     "lines": [
+      2254,
+      2254
+     ],
+     "sha1": "c3b8b62ee8601a70"
+    },
+    {
+     "lines": [
+      2265,
+      2265
+     ],
+     "sha1": "bfbad9d2fc472e4e"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/qcom0-mtk0",
+   "good": "qcom/retry/good0.log",
+   "bad": "mtk/retry/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1818,
+      1818
+     ],
+     "sha1": "767b2cfc72c8085d"
+    },
+    {
+     "lines": [
+      1821,
+      1821
+     ],
+     "sha1": "2d365671f8b526ad"
+    },
+    {
+     "lines": [
+      1832,
+      1832
+     ],
+     "sha1": "bd30a5ed31521580"
+    },
+    {
+     "lines": [
+      1868,
+      1868
+     ],
+     "sha1": "cb453d6daea3fb53"
+    },
+    {
+     "lines": [
+      1879,
+      1879
+     ],
+     "sha1": "a374d62afec1b937"
+    },
+    {
+     "lines": [
+      1883,
+      1883
+     ],
+     "sha1": "dc1d7920453efea6"
+    },
+    {
+     "lines": [
+      1886,
+      1886
+     ],
+     "sha1": "94704422dce8fa09"
+    },
+    {
+     "lines": [
+      1889,
+      1889
+     ],
+     "sha1": "31b9a827c030079a"
+    },
+    {
+     "lines": [
+      1921,
+      1921
+     ],
+     "sha1": "721baed34fca6bea"
+    },
+    {
+     "lines": [
+      1931,
+      1931
+     ],
+     "sha1": "36674cf549683d22"
+    },
+    {
+     "lines": [
+      1934,
+      1934
+     ],
+     "sha1": "07efb96eb6232405"
+    },
+    {
+     "lines": [
+      1937,
+      1937
+     ],
+     "sha1": "0537af5150098e76"
+    },
+    {
+     "lines": [
+      1953,
+      1953
+     ],
+     "sha1": "983540147bdfbb46"
+    },
+    {
+     "lines": [
+      1959,
+      1959
+     ],
+     "sha1": "cd6e33d7716e170e"
+    },
+    {
+     "lines": [
+      1963,
+      1963
+     ],
+     "sha1": "9ead7911e6659519"
+    },
+    {
+     "lines": [
+      1998,
+      1998
+     ],
+     "sha1": "6d0fff96aad3adbc"
+    },
+    {
+     "lines": [
+      2009,
+      2009
+     ],
+     "sha1": "e8ed19152dbb4b09"
+    },
+    {
+     "lines": [
+      2012,
+      2012
+     ],
+     "sha1": "943e51ab885ccc5b"
+    },
+    {
+     "lines": [
+      2016,
+      2016
+     ],
+     "sha1": "c9bed518a9c1a327"
+    },
+    {
+     "lines": [
+      2019,
+      2019
+     ],
+     "sha1": "fc1ad213ef411760"
+    },
+    {
+     "lines": [
+      2022,
+      2022
+     ],
+     "sha1": "593ae57d15e70dc6"
+    },
+    {
+     "lines": [
+      2025,
+      2025
+     ],
+     "sha1": "659ce685592448f8"
+    },
+    {
+     "lines": [
+      2037,
+      2037
+     ],
+     "sha1": "a5b5ec5ed8060901"
+    },
+    {
+     "lines": [
+      2046,
+      2046
+     ],
+     "sha1": "64efae9ccd90b6d4"
+    },
+    {
+     "lines": [
+      2062,
+      2062
+     ],
+     "sha1": "d611ad126c61f8f9"
+    },
+    {
+     "lines": [
+      2067,
+      2067
+     ],
+     "sha1": "2fd5b11a9adc9917"
+    },
+    {
+     "lines": [
+      2077,
+      2077
+     ],
+     "sha1": "92d6d257f572840e"
+    },
+    {
+     "lines": [
+      2086,
+      2086
+     ],
+     "sha1": "5693613f92219cb9"
+    },
+    {
+     "lines": [
+      2091,
+      2091
+     ],
+     "sha1": "ea7fe4be01034c02"
+    },
+    {
+     "lines": [
+      2100,
+      2100
+     ],
+     "sha1": "72a1b004f46fe547"
+    },
+    {
+     "lines": [
+      2111,
+      2111
+     ],
+     "sha1": "566be491c6c738fa"
+    },
+    {
+     "lines": [
+      2117,
+      2117
+     ],
+     "sha1": "69e006e0fc2b0af3"
+    },
+    {
+     "lines": [
+      2126,
+      2126
+     ],
+     "sha1": "baa12b4ca122c27a"
+    },
+    {
+     "lines": [
+      2161,
+      2161
+     ],
+     "sha1": "46192a0a04464512"
+    },
+    {
+     "lines": [
+      2164,
+      2164
+     ],
+     "sha1": "3437a00fab9a127b"
+    },
+    {
+     "lines": [
+      2169,
+      2169
+     ],
+     "sha1": "a3a78ec08df7be0b"
+    },
+    {
+     "lines": [
+      2172,
+      2172
+     ],
+     "sha1": "118eae45224016b2"
+    },
+    {
+     "lines": [
+      2178,
+      2178
+     ],
+     "sha1": "f3b29b13b6e94f1c"
+    },
+    {
+     "lines": [
+      2184,
+      2184
+     ],
+     "sha1": "97937659bd08fa11"
+    },
+    {
+     "lines": [
+      2187,
+      2187
+     ],
+     "sha1": "0bcdd4af57e2d4b5"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/qcom1-mtk1",
+   "good": "qcom/retry/good1.log",
+   "bad": "mtk/retry/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1930,
+      1930
+     ],
+     "sha1": "d2570c4a4ad3880d"
+    },
+    {
+     "lines": [
+      1951,
+      1951
+     ],
+     "sha1": "b3dd37e73b896dc5"
+    },
+    {
+     "lines": [
+      1958,
+      1958
+     ],
+     "sha1": "b5a3ad50daec564b"
+    },
+    {
+     "lines": [
+      1968,
+      1968
+     ],
+     "sha1": "64526ec495751329"
+    },
+    {
+     "lines": [
+      1997,
+      1997
+     ],
+     "sha1": "3268567900874f95"
+    },
+    {
+     "lines": [
+      2000,
+      2000
+     ],
+     "sha1": "12b9f196a1261d87"
+    },
+    {
+     "lines": [
+      2034,
+      2034
+     ],
+     "sha1": "339a923dae457de1"
+    },
+    {
+     "lines": [
+      2042,
+      2042
+     ],
+     "sha1": "c11c6f516cca3b08"
+    },
+    {
+     "lines": [
+      2045,
+      2045
+     ],
+     "sha1": "6058ba64e13f1995"
+    },
+    {
+     "lines": [
+      2048,
+      2048
+     ],
+     "sha1": "78c99fa83ef9e79f"
+    },
+    {
+     "lines": [
+      2058,
+      2058
+     ],
+     "sha1": "ff87863d743c35f3"
+    },
+    {
+     "lines": [
+      2062,
+      2062
+     ],
+     "sha1": "1bdf4515a24fc257"
+    },
+    {
+     "lines": [
+      2095,
+      2095
+     ],
+     "sha1": "14a1248b65082c25"
+    },
+    {
+     "lines": [
+      2108,
+      2108
+     ],
+     "sha1": "9bc2dcfa24e7edff"
+    },
+    {
+     "lines": [
+      2114,
+      2114
+     ],
+     "sha1": "9355bf99ab02273f"
+    },
+    {
+     "lines": [
+      2118,
+      2118
+     ],
+     "sha1": "58237cfe0a5d842d"
+    },
+    {
+     "lines": [
+      2126,
+      2126
+     ],
+     "sha1": "1ae0c3a4267fa32b"
+    },
+    {
+     "lines": [
+      2129,
+      2129
+     ],
+     "sha1": "411c6e9f5654d411"
+    },
+    {
+     "lines": [
+      2138,
+      2138
+     ],
+     "sha1": "c9a2412591944b24"
+    },
+    {
+     "lines": [
+      2146,
+      2146
+     ],
+     "sha1": "f998747370ca4c7d"
+    },
+    {
+     "lines": [
+      2163,
+      2163
+     ],
+     "sha1": "5a61b892658058cd"
+    },
+    {
+     "lines": [
+      2168,
+      2168
+     ],
+     "sha1": "d1ace976d91b8460"
+    },
+    {
+     "lines": [
+      2177,
+      2177
+     ],
+     "sha1": "7cfca6c55b5ffe78"
+    },
+    {
+     "lines": [
+      2187,
+      2187
+     ],
+     "sha1": "5f6b183836ae337a"
+    },
+    {
+     "lines": [
+      2198,
+      2198
+     ],
+     "sha1": "ac7a48c594da5112"
+    },
+    {
+     "lines": [
+      2208,
+      2208
+     ],
+     "sha1": "c5da704302de57d1"
+    },
+    {
+     "lines": [
+      2222,
+      2222
+     ],
+     "sha1": "f3db91b768065e35"
+    },
+    {
+     "lines": [
+      2229,
+      2229
+     ],
+     "sha1": "02310fb02307b4ca"
+    },
+    {
+     "lines": [
+      2239,
+      2239
+     ],
+     "sha1": "391aa11b9b95654b"
+    },
+    {
+     "lines": [
+      2248,
+      2248
+     ],
+     "sha1": "993f17343fd677dd"
+    },
+    {
+     "lines": [
+      2254,
+      2254
+     ],
+     "sha1": "57d807866fe11d2d"
+    },
+    {
+     "lines": [
+      2264,
+      2264
+     ],
+     "sha1": "7a7fcab448363a58"
+    },
+    {
+     "lines": [
+      2277,
+      2277
+     ],
+     "sha1": "28f81fcb51434113"
+    },
+    {
+     "lines": [
+      2283,
+      2283
+     ],
+     "sha1": "7cc59bfa1873ac54"
+    },
+    {
+     "lines": [
+      2293,
+      2293
+     ],
+     "sha1": "4d44655809d6167f"
+    },
+    {
+     "lines": [
+      2300,
+      2300
+     ],
+     "sha1": "ad9ab5fb605a7fd2"
+    },
+    {
+     "lines": [
+      2309,
+      2309
+     ],
+     "sha1": "adc575dcb4030c62"
+    },
+    {
+     "lines": [
+      2321,
+      2321
+     ],
+     "sha1": "91338704b348e617"
+    },
+    {
+     "lines": [
+      2359,
+      2359
+     ],
+     "sha1": "cfcc36fe53cb543c"
+    },
+    {
+     "lines": [
+      2371,
+      2371
+     ],
+     "sha1": "f0a6d43a19d6658d"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/qcom2-mtk2",
+   "good": "qcom/retry/good2.log",
+   "bad": "mtk/retry/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1832,
+      1832
+     ],
+     "sha1": "350d86907677bc3f"
+    },
+    {
+     "lines": [
+      1836,
+      1836
+     ],
+     "sha1": "586913b78092d171"
+    },
+    {
+     "lines": [
+      1842,
+      1842
+     ],
+     "sha1": "b3d0df61eec30565"
+    },
+    {
+     "lines": [
+      1872,
+      1872
+     ],
+     "sha1": "2c40ac8cffc77549"
+    },
+    {
+     "lines": [
+      1886,
+      1886
+     ],
+     "sha1": "9e7ad48120d36d84"
+    },
+    {
+     "lines": [
+      1890,
+      1890
+     ],
+     "sha1": "7418fbc8e244b168"
+    },
+    {
+     "lines": [
+      1894,
+      1894
+     ],
+     "sha1": "8387344777ff2678"
+    },
+    {
+     "lines": [
+      1900,
+      1900
+     ],
+     "sha1": "4f37b9cb0c05adfc"
+    },
+    {
+     "lines": [
+      1904,
+      1904
+     ],
+     "sha1": "598e0388ade9e41a"
+    },
+    {
+     "lines": [
+      1907,
+      1907
+     ],
+     "sha1": "bd41930951bb72ff"
+    },
+    {
+     "lines": [
+      1916,
+      1916
+     ],
+     "sha1": "5aeee0c05fa85425"
+    },
+    {
+     "lines": [
+      1922,
+      1922
+     ],
+     "sha1": "d099684ad70e2647"
+    },
+    {
+     "lines": [
+      1941,
+      1941
+     ],
+     "sha1": "0d87275c954d09c1"
+    },
+    {
+     "lines": [
+      1950,
+      1950
+     ],
+     "sha1": "fa88a296736e1f5c"
+    },
+    {
+     "lines": [
+      1961,
+      1961
+     ],
+     "sha1": "967542138b281d63"
+    },
+    {
+     "lines": [
+      1970,
+      1970
+     ],
+     "sha1": "fe7fac6051456718"
+    },
+    {
+     "lines": [
+      1975,
+      1975
+     ],
+     "sha1": "26422f0769d6ccfb"
+    },
+    {
+     "lines": [
+      1991,
+      1991
+     ],
+     "sha1": "752de6f215248093"
+    },
+    {
+     "lines": [
+      2001,
+      2001
+     ],
+     "sha1": "98b50689e083d45d"
+    },
+    {
+     "lines": [
+      2037,
+      2037
+     ],
+     "sha1": "c65484b7fe0f4731"
+    },
+    {
+     "lines": [
+      2049,
+      2049
+     ],
+     "sha1": "5a7af1b524a4d18e"
+    },
+    {
+     "lines": [
+      2052,
+      2052
+     ],
+     "sha1": "8ebb45216b832ec5"
+    },
+    {
+     "lines": [
+      2055,
+      2055
+     ],
+     "sha1": "da2368a58d28c93e"
+    },
+    {
+     "lines": [
+      2062,
+      2062
+     ],
+     "sha1": "3a64b0529abd4343"
+    },
+    {
+     "lines": [
+      2072,
+      2072
+     ],
+     "sha1": "b1ddd7d0982fbff7"
+    },
+    {
+     "lines": [
+      2081,
+      2081
+     ],
+     "sha1": "b64cf6b6416b68d9"
+    },
+    {
+     "lines": [
+      2116,
+      2116
+     ],
+     "sha1": "d2a1d7bc5f1d7f62"
+    },
+    {
+     "lines": [
+      2120,
+      2120
+     ],
+     "sha1": "5c7bad880f7e4ebd"
+    },
+    {
+     "lines": [
+      2123,
+      2123
+     ],
+     "sha1": "4855f1b7b31646fd"
+    },
+    {
+     "lines": [
+      2126,
+      2126
+     ],
+     "sha1": "673995017749d2f8"
+    },
+    {
+     "lines": [
+      2129,
+      2129
+     ],
+     "sha1": "9b112e32c8f5a7e6"
+    },
+    {
+     "lines": [
+      2133,
+      2133
+     ],
+     "sha1": "5e603e684cbabac8"
+    },
+    {
+     "lines": [
+      2140,
+      2140
+     ],
+     "sha1": "02c759a27c037c3b"
+    },
+    {
+     "lines": [
+      2146,
+      2146
+     ],
+     "sha1": "668082082e6db94b"
+    },
+    {
+     "lines": [
+      2155,
+      2155
+     ],
+     "sha1": "fffd809194d5de72"
+    },
+    {
+     "lines": [
+      2162,
+      2162
+     ],
+     "sha1": "72c27454da7dd68e"
+    },
+    {
+     "lines": [
+      2196,
+      2196
+     ],
+     "sha1": "b6de398840bc1463"
+    },
+    {
+     "lines": [
+      2207,
+      2207
+     ],
+     "sha1": "e9659bff0280550f"
+    },
+    {
+     "lines": [
+      2210,
+      2210
+     ],
+     "sha1": "bb8ac4fa4c88671d"
+    },
+    {
+     "lines": [
+      2225,
+      2225
+     ],
+     "sha1": "225c6176d7eb8601"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/qcom0-qcom0",
+   "good": "qcom/retry/good0.log",
+   "bad": "qcom/retry/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1195,
+      1196
+     ],
+     "sha1": "91ab7be8aaef88aa"
+    },
+    {
+     "lines": [
+      1198,
+      1199
+     ],
+     "sha1": "61f859e3eaea6d1b"
+    },
+    {
+     "lines": [
+      1201,
+      1201
+     ],
+     "sha1": "f90387fb12eabd03"
+    },
+    {
+     "lines": [
+      1205,
+      1205
+     ],
+     "sha1": "9fbb4f1b2671e28f"
+    },
+    {
+     "lines": [
+      1217,
+      1218
+     ],
+     "sha1": "e1fc3c5dda3b1858"
+    },
+    {
+     "lines": [
+      1220,
+      1220
+     ],
+     "sha1": "3d8a34e7394499d1"
+    },
+    {
+     "lines": [
+      1223,
+      1223
+     ],
+     "sha1": "36c86c81341fe246"
+    },
+    {
+     "lines": [
+      1225,
+      1226
+     ],
+     "sha1": "7c10de3d717caa15"
+    },
+    {
+     "lines": [
+      1236,
+      1236
+     ],
+     "sha1": "f178d08a4e55fadb"
+    },
+    {
+     "lines": [
+      1242,
+      1242
+     ],
+     "sha1": "868f1dbf4ee72cca"
+    },
+    {
+     "lines": [
+      1278,
+      1278
+     ],
+     "sha1": "9e7c4f011353f407"
+    },
+    {
+     "lines": [
+      1304,
+      1304
+     ],
+     "sha1": "9fd064a65e816e3b"
+    },
+    {
+     "lines": [
+      1323,
+      1323
+     ],
+     "sha1": "49b4936291863b4c"
+    },
+    {
+     "lines": [
+      1330,
+      1330
+     ],
+     "sha1": "4952fcc4924edc10"
+    },
+    {
+     "lines": [
+      1337,
+      1337
+     ],
+     "sha1": "ef0b2a342bca956b"
+    },
+    {
+     "lines": [
+      1348,
+      1349
+     ],
+     "sha1": "efcfc243ccf6aa06"
+    },
+    {
+     "lines": [
+      1351,
+      1351
+     ],
+     "sha1": "3d0b63949aec35b9"
+    },
+    {
+     "lines": [
+      1358,
+      1360
+     ],
+     "sha1": "7569b4e7433671e2"
+    },
+    {
+     "lines": [
+      1370,
+      1371
+     ],
+     "sha1": "9e2adff7dc56c041"
+    },
+    {
+     "lines": [
+      1373,
+      1374
+     ],
+     "sha1": "2c2eef3129fd1b5e"
+    },
+    {
+     "lines": [
+      1376,
+      1377
+     ],
+     "sha1": "1a1bff365a8be400"
+    },
+    {
+     "lines": [
+      1388,
+      1388
+     ],
+     "sha1": "69693cd50e83a4c5"
+    },
+    {
+     "lines": [
+      1394,
+      1394
+     ],
+     "sha1": "b8b397255c35534e"
+    },
+    {
+     "lines": [
+      1408,
+      1408
+     ],
+     "sha1": "de09c7aec07e1ca4"
+    },
+    {
+     "lines": [
+      1412,
+      1412
+     ],
+     "sha1": "1fd2421a0dcdaccb"
+    },
+    {
+     "lines": [
+      1428,
+      1428
+     ],
+     "sha1": "7e5bf23e3def7f96"
+    },
+    {
+     "lines": [
+      1430,
+      1430
+     ],
+     "sha1": "47e0a787e3eff231"
+    },
+    {
+     "lines": [
+      1437,
+      1437
+     ],
+     "sha1": "b0909a88fcfa622f"
+    },
+    {
+     "lines": [
+      1442,
+      1443
+     ],
+     "sha1": "d8552d41931e1e6f"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/qcom1-qcom1",
+   "good": "qcom/retry/good1.log",
+   "bad": "qcom/retry/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1267,
+      1267
+     ],
+     "sha1": "50e5c6e37b852d69"
+    },
+    {
+     "lines": [
+      1272,
+      1272
+     ],
+     "sha1": "f92a1b214f0718d6"
+    },
+    {
+     "lines": [
+      1278,
+      1278
+     ],
+     "sha1": "90d4e64de16891d3"
+    },
+    {
+     "lines": [
+      1280,
+      1280
+     ],
+     "sha1": "a53d381b81937451"
+    },
+    {
+     "lines": [
+      1285,
+      1285
+     ],
+     "sha1": "8d947296e6f2bcfb"
+    },
+    {
+     "lines": [
+      1301,
+      1301
+     ],
+     "sha1": "29fda0cfaa71c89c"
+    },
+    {
+     "lines": [
+      1309,
+      1309
+     ],
+     "sha1": "08fb70cde05ecef6"
+    },
+    {
+     "lines": [
+      1315,
+      1315
+     ],
+     "sha1": "d697832b7d99bb02"
+    },
+    {
+     "lines": [
+      1320,
+      1320
+     ],
+     "sha1": "c607b478ef7e6e80"
+    },
+    {
+     "lines": [
+      1322,
+      1322
+     ],
+     "sha1": "1462237814aa6a81"
+    },
+    {
+     "lines": [
+      1327,
+      1327
+     ],
+     "sha1": "068c83dc9f142e9e"
+    },
+    {
+     "lines": [
+      1341,
+      1341
+     ],
+     "sha1": "601936b68893ee43"
+    },
+    {
+     "lines": [
+      1346,
+      1346
+     ],
+     "sha1": "0d861abf82574e71"
+    },
+    {
+     "lines": [
+      1352,
+      1352
+     ],
+     "sha1": "5bda4d27de11ccdd"
+    },
+    {
+     "lines": [
+      1355,
+      1355
+     ],
+     "sha1": "26e85b4bb9471c54"
+    },
+    {
+     "lines": [
+      1380,
+      1380
+     ],
+     "sha1": "69c87035898f3f3a"
+    },
+    {
+     "lines": [
+      1399,
+      1399
+     ],
+     "sha1": "174ca9c49bb2f688"
+    },
+    {
+     "lines": [
+      1413,
+      1413
+     ],
+     "sha1": "e70242a65d127aea"
+    },
+    {
+     "lines": [
+      1418,
+      1418
+     ],
+     "sha1": "03a683b5ab91937b"
+    },
+    {
+     "lines": [
+      1424,
+      1424
+     ],
+     "sha1": "8e4c95651bfba2e2"
+    },
+    {
+     "lines": [
+      1429,
+      1429
+     ],
+     "sha1": "df89509f34bcdf8e"
+    },
+    {
+     "lines": [
+      1435,
+      1435
+     ],
+     "sha1": "9b252db53a34d7d9"
+    },
+    {
+     "lines": [
+      1440,
+      1441
+     ],
+     "sha1": "846d39e000adbac7"
+    },
+    {
+     "lines": [
+      1457,
+      1457
+     ],
+     "sha1": "88d0e7ade2f17fc3"
+    },
+    {
+     "lines": [
+      1462,
+      1462
+     ],
+     "sha1": "336903d1b291a046"
+    },
+    {
+     "lines": [
+      1467,
+      1467
+     ],
+     "sha1": "ddf3e7c4299b3637"
+    },
+    {
+     "lines": [
+      1474,
+      1475
+     ],
+     "sha1": "c51e5ada959eacbf"
+    },
+    {
+     "lines": [
+      1480,
+      1480
+     ],
+     "sha1": "3ca8675bfbcea5a7"
+    },
+    {
+     "lines": [
+      1494,
+      1494
+     ],
+     "sha1": "dad080f6b81c027a"
+    },
+    {
+     "lines": [
+      1501,
+      1502
+     ],
+     "sha1": "92404f9dcf4b0ea2"
+    },
+    {
+     "lines": [
+      1508,
+      1508
+     ],
+     "sha1": "1aaccebfb28aa800"
+    },
+    {
+     "lines": [
+      1530,
+      1530
+     ],
+     "sha1": "217405e577b8a9d8"
+    },
+    {
+     "lines": [
+      1550,
+      1550
+     ],
+     "sha1": "59548987c2227478"
+    },
+    {
+     "lines": [
+      1565,
+      1566
+     ],
+     "sha1": "850de051c2bcac3c"
+    },
+    {
+     "lines": [
+      1616,
+      1616
+     ],
+     "sha1": "dcfcf577269b42c7"
+    },
+    {
+     "lines": [
+      1653,
+      1653
+     ],
+     "sha1": "e8e4604edc2a6a31"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "retry/qcom2-qcom2",
+   "good": "qcom/retry/good2.log",
+   "bad": "qcom/retry/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1962,
+      1962
+     ],
+     "sha1": "9efcd1b88853a477"
+    },
+    {
+     "lines": [
+      1964,
+      1964
+     ],
+     "sha1": "acc20d3f1b3e9ceb"
+    },
+    {
+     "lines": [
+      1967,
+      1967
+     ],
+     "sha1": "78b7d83f3cec3693"
+    },
+    {
+     "lines": [
+      1974,
+      1974
+     ],
+     "sha1": "e6559340ebb0ddac"
+    },
+    {
+     "lines": [
+      1984,
+      1985
+     ],
+     "sha1": "63cf3ec7e2aecab5"
+    },
+    {
+     "lines": [
+      1988,
+      1991
+     ],
+     "sha1": "54912064cb137603"
+    },
+    {
+     "lines": [
+      1999,
+      1999
+     ],
+     "sha1": "17acf4f7ba8e3514"
+    },
+    {
+     "lines": [
+      2009,
+      2010
+     ],
+     "sha1": "fcd54a0eac78b384"
+    },
+    {
+     "lines": [
+      2012,
+      2012
+     ],
+     "sha1": "db8e213d605654fe"
+    },
+    {
+     "lines": [
+      2016,
+      2016
+     ],
+     "sha1": "b6e5d05c3e57eba3"
+    },
+    {
+     "lines": [
+      2035,
+      2035
+     ],
+     "sha1": "a515f28761704661"
+    },
+    {
+     "lines": [
+      2037,
+      2037
+     ],
+     "sha1": "6ea81eadd9ae0fdc"
+    },
+    {
+     "lines": [
+      2077,
+      2077
+     ],
+     "sha1": "f090adaf787279b6"
+    },
+    {
+     "lines": [
+      2088,
+      2088
+     ],
+     "sha1": "092c3743c4a0180c"
+    },
+    {
+     "lines": [
+      2107,
+      2108
+     ],
+     "sha1": "f98430206c181ef6"
+    },
+    {
+     "lines": [
+      2110,
+      2110
+     ],
+     "sha1": "3c5a093bc7a4289e"
+    },
+    {
+     "lines": [
+      2114,
+      2114
+     ],
+     "sha1": "f510c2697cb32510"
+    },
+    {
+     "lines": [
+      2124,
+      2126
+     ],
+     "sha1": "05b40f13d3160704"
+    },
+    {
+     "lines": [
+      2128,
+      2128
+     ],
+     "sha1": "aff93d3d706c3b0c"
+    },
+    {
+     "lines": [
+      2130,
+      2130
+     ],
+     "sha1": "a98a35c947fd6c9d"
+    },
+    {
+     "lines": [
+      2134,
+      2134
+     ],
+     "sha1": "6a4253d531ddad6b"
+    },
+    {
+     "lines": [
+      2138,
+      2138
+     ],
+     "sha1": "e78bb2cfdf37835f"
+    },
+    {
+     "lines": [
+      2152,
+      2152
+     ],
+     "sha1": "78a54c087085c8d0"
+    },
+    {
+     "lines": [
+      2162,
+      2162
+     ],
+     "sha1": "3a21e8dcda29debd"
+    },
+    {
+     "lines": [
+      2164,
+      2164
+     ],
+     "sha1": "03e0205362f70285"
+    },
+    {
+     "lines": [
+      2167,
+      2167
+     ],
+     "sha1": "19f7f91e466d12a4"
+    },
+    {
+     "lines": [
+      2185,
+      2185
+     ],
+     "sha1": "93f36138ffe281b5"
+    },
+    {
+     "lines": [
+      2190,
+      2190
+     ],
+     "sha1": "a50c8587f105c3b5"
+    },
+    {
+     "lines": [
+      2235,
+      2236
+     ],
+     "sha1": "7cdc75a686b58a83"
+    },
+    {
+     "lines": [
+      2254,
+      2254
+     ],
+     "sha1": "c3b8b62ee8601a70"
+    },
+    {
+     "lines": [
+      2265,
+      2265
+     ],
+     "sha1": "bfbad9d2fc472e4e"
+    }
+   ],
+   "groups": {
+    "scenario": "retry",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/mtk0-mtk0",
+   "good": "mtk/noise/good0.log",
+   "bad": "mtk/noise/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1924,
+      1924
+     ],
+     "sha1": "b5f0ca75a7dd3e93"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/mtk1-mtk1",
+   "good": "mtk/noise/good1.log",
+   "bad": "mtk/noise/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1933,
+      1933
+     ],
+     "sha1": "16d8610f96210867"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/mtk2-mtk2",
+   "good": "mtk/noise/good2.log",
+   "bad": "mtk/noise/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1920,
+      1920
+     ],
+     "sha1": "37303b3b83912304"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/mtk0-qcom0",
+   "good": "mtk/noise/good0.log",
+   "bad": "qcom/noise/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1722,
+      1722
+     ],
+     "sha1": "ac483da1ba964c3b"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/mtk1-qcom1",
+   "good": "mtk/noise/good1.log",
+   "bad": "qcom/noise/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1260,
+      1260
+     ],
+     "sha1": "d10a21068cd8a09c"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/mtk2-qcom2",
+   "good": "mtk/noise/good2.log",
+   "bad": "qcom/noise/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1288,
+      1288
+     ],
+     "sha1": "5df4569d94c339b1"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/qcom0-mtk0",
+   "good": "qcom/noise/good0.log",
+   "bad": "mtk/noise/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1924,
+      1924
+     ],
+     "sha1": "b5f0ca75a7dd3e93"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/qcom1-mtk1",
+   "good": "qcom/noise/good1.log",
+   "bad": "mtk/noise/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1933,
+      1933
+     ],
+     "sha1": "16d8610f96210867"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/qcom2-mtk2",
+   "good": "qcom/noise/good2.log",
+   "bad": "mtk/noise/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1920,
+      1920
+     ],
+     "sha1": "37303b3b83912304"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/qcom0-qcom0",
+   "good": "qcom/noise/good0.log",
+   "bad": "qcom/noise/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1722,
+      1722
+     ],
+     "sha1": "ac483da1ba964c3b"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/qcom1-qcom1",
+   "good": "qcom/noise/good1.log",
+   "bad": "qcom/noise/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1260,
+      1260
+     ],
+     "sha1": "d10a21068cd8a09c"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "noise/qcom2-qcom2",
+   "good": "qcom/noise/good2.log",
+   "bad": "qcom/noise/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1288,
+      1288
+     ],
+     "sha1": "5df4569d94c339b1"
+    }
+   ],
+   "groups": {
+    "scenario": "noise",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/mtk0-mtk0",
+   "good": "mtk/degrade/good0.log",
+   "bad": "mtk/degrade/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      2178,
+      2178
+     ],
+     "sha1": "81f2dee3130df9f2"
+    },
+    {
+     "lines": [
+      2338,
+      2339
+     ],
+     "sha1": "a42e83905f4e62a1"
+    },
+    {
+     "lines": [
+      2492,
+      2492
+     ],
+     "sha1": "255464d98232bee6"
+    },
+    {
+     "lines": [
+      2659,
+      2660
+     ],
+     "sha1": "520f13afbd28fed6"
+    },
+    {
+     "lines": [
+      2805,
+      2805
+     ],
+     "sha1": "7e14ebda374aab70"
+    },
+    {
+     "lines": [
+      3027,
+      3028
+     ],
+     "sha1": "f31d76edcbd0499b"
+    },
+    {
+     "lines": [
+      3183,
+      3183
+     ],
+     "sha1": "f89bb214d72cad42"
+    },
+    {
+     "lines": [
+      3325,
+      3326
+     ],
+     "sha1": "4dcd27d06ac57d69"
+    },
+    {
+     "lines": [
+      3476,
+      3476
+     ],
+     "sha1": "bbab2e973d199188"
+    },
+    {
+     "lines": [
+      3662,
+      3663
+     ],
+     "sha1": "20e37688784f3bb9"
+    },
+    {
+     "lines": [
+      4028,
+      4028
+     ],
+     "sha1": "213ad3ed17c6c532"
+    },
+    {
+     "lines": [
+      4195,
+      4196
+     ],
+     "sha1": "90b6002055bce4bb"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/mtk1-mtk1",
+   "good": "mtk/degrade/good1.log",
+   "bad": "mtk/degrade/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      2291,
+      2291
+     ],
+     "sha1": "f2bc8eb2ae0e50d2"
+    },
+    {
+     "lines": [
+      2469,
+      2470
+     ],
+     "sha1": "f779b6d74b068e40"
+    },
+    {
+     "lines": [
+      2621,
+      2621
+     ],
+     "sha1": "71d61b2df680a536"
+    },
+    {
+     "lines": [
+      2798,
+      2799
+     ],
+     "sha1": "1c0a334ad1e0081f"
+    },
+    {
+     "lines": [
+      2951,
+      2951
+     ],
+     "sha1": "0ac9e00ef70ab9f9"
+    },
+    {
+     "lines": [
+      3090,
+      3091
+     ],
+     "sha1": "dd6701ce8297b7fa"
+    },
+    {
+     "lines": [
+      3345,
+      3345
+     ],
+     "sha1": "3157c48605e7e66c"
+    },
+    {
+     "lines": [
+      3509,
+      3510
+     ],
+     "sha1": "1ded746aac1558e2"
+    },
+    {
+     "lines": [
+      3708,
+      3708
+     ],
+     "sha1": "5cb8647297f3a568"
+    },
+    {
+     "lines": [
+      3995,
+      3996
+     ],
+     "sha1": "2948dae9d527bfd9"
+    },
+    {
+     "lines": [
+      4151,
+      4151
+     ],
+     "sha1": "a2e450dc8580d35f"
+    },
+    {
+     "lines": [
+      4310,
+      4311
+     ],
+     "sha1": "c0616f84361991ef"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/mtk2-mtk2",
+   "good": "mtk/degrade/good2.log",
+   "bad": "mtk/degrade/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      2477,
+      2477
+     ],
+     "sha1": "76e232b142fa5383"
+    },
+    {
+     "lines": [
+      2622,
+      2623
+     ],
+     "sha1": "45566a52a82fd546"
+    },
+    {
+     "lines": [
+      2777,
+      2777
+     ],
+     "sha1": "bb5cde17e4dd0fbd"
+    },
+    {
+     "lines": [
+      2963,
+      2964
+     ],
+     "sha1": "48899af769d6b7b8"
+    },
+    {
+     "lines": [
+      3103,
+      3103
+     ],
+     "sha1": "8524fd86944a1f49"
+    },
+    {
+     "lines": [
+      3257,
+      3258
+     ],
+     "sha1": "8e803540ab4ed081"
+    },
+    {
+     "lines": [
+      3425,
+      3425
+     ],
+     "sha1": "81259e2e25b1c89e"
+    },
+    {
+     "lines": [
+      3596,
+      3597
+     ],
+     "sha1": "13c459c1c1d63fd0"
+    },
+    {
+     "lines": [
+      3881,
+      3881
+     ],
+     "sha1": "255a5e3e3dc88cf2"
+    },
+    {
+     "lines": [
+      4053,
+      4054
+     ],
+     "sha1": "463482bf4d6c711d"
+    },
+    {
+     "lines": [
+      4207,
+      4207
+     ],
+     "sha1": "cebde3301966f23b"
+    },
+    {
+     "lines": [
+      4365,
+      4366
+     ],
+     "sha1": "c0cc0115cf37bfe7"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/mtk0-qcom0",
+   "good": "mtk/degrade/good0.log",
+   "bad": "qcom/degrade/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1486,
+      1486
+     ],
+     "sha1": "f25bbb2e9e4bf6b6"
+    },
+    {
+     "lines": [
+      1656,
+      1657
+     ],
+     "sha1": "01826f60897c5234"
+    },
+    {
+     "lines": [
+      1796,
+      1796
+     ],
+     "sha1": "1b87e768fe794d2f"
+    },
+    {
+     "lines": [
+      1917,
+      1918
+     ],
+     "sha1": "dcf9ebb5f203d208"
+    },
+    {
+     "lines": [
+      1986,
+      1986
+     ],
+     "sha1": "9b158143fed13bb7"
+    },
+    {
+     "lines": [
+      2114,
+      2115
+     ],
+     "sha1": "aba76951fea51d04"
+    },
+    {
+     "lines": [
+      2202,
+      2202
+     ],
+     "sha1": "abf73d5b825762da"
+    },
+    {
+     "lines": [
+      2407,
+      2408
+     ],
+     "sha1": "cc205a0d2069042a"
+    },
+    {
+     "lines": [
+      2530,
+      2530
+     ],
+     "sha1": "8da5109d66f7651e"
+    },
+    {
+     "lines": [
+      2633,
+      2634
+     ],
+     "sha1": "a07b2b49dc3f705e"
+    },
+    {
+     "lines": [
+      2794,
+      2794
+     ],
+     "sha1": "79a6466572f3aaf8"
+    },
+    {
+     "lines": [
+      4040,
+      4041
+     ],
+     "sha1": "b92e6acc3eefc7a5"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/mtk1-qcom1",
+   "good": "mtk/degrade/good1.log",
+   "bad": "qcom/degrade/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1414,
+      1414
+     ],
+     "sha1": "9ee2cd5df1f81ee9"
+    },
+    {
+     "lines": [
+      1522,
+      1523
+     ],
+     "sha1": "c1c1661a8b88fbf3"
+    },
+    {
+     "lines": [
+      1566,
+      1566
+     ],
+     "sha1": "d8416ab07d31a1e8"
+    },
+    {
+     "lines": [
+      1658,
+      1659
+     ],
+     "sha1": "4816176161432633"
+    },
+    {
+     "lines": [
+      1720,
+      1720
+     ],
+     "sha1": "b076d70f0585c5b2"
+    },
+    {
+     "lines": [
+      1767,
+      1768
+     ],
+     "sha1": "379d749270aaf547"
+    },
+    {
+     "lines": [
+      1865,
+      1865
+     ],
+     "sha1": "b6e0831302c3d5d9"
+    },
+    {
+     "lines": [
+      2035,
+      2036
+     ],
+     "sha1": "139fbd7251c102c4"
+    },
+    {
+     "lines": [
+      2108,
+      2108
+     ],
+     "sha1": "b2d6bac3dd371d64"
+    },
+    {
+     "lines": [
+      2218,
+      2219
+     ],
+     "sha1": "588229b089143895"
+    },
+    {
+     "lines": [
+      2274,
+      2274
+     ],
+     "sha1": "59d74911b36ec6ed"
+    },
+    {
+     "lines": [
+      2397,
+      2398
+     ],
+     "sha1": "eabb18d2e3c5481d"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/mtk2-qcom2",
+   "good": "mtk/degrade/good2.log",
+   "bad": "qcom/degrade/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1420,
+      1420
+     ],
+     "sha1": "15858900ba7c77d0"
+    },
+    {
+     "lines": [
+      1543,
+      1544
+     ],
+     "sha1": "e6f146425dbd4125"
+    },
+    {
+     "lines": [
+      1635,
+      1635
+     ],
+     "sha1": "75a8a116c5d2e2d4"
+    },
+    {
+     "lines": [
+      1681,
+      1682
+     ],
+     "sha1": "0e8538924eac9d1b"
+    },
+    {
+     "lines": [
+      1769,
+      1769
+     ],
+     "sha1": "7aec500dec8bef9e"
+    },
+    {
+     "lines": [
+      1828,
+      1829
+     ],
+     "sha1": "39f4259b321ae57b"
+    },
+    {
+     "lines": [
+      1869,
+      1869
+     ],
+     "sha1": "1fed23ee1c3438d3"
+    },
+    {
+     "lines": [
+      1970,
+      1971
+     ],
+     "sha1": "e107879d28d576fd"
+    },
+    {
+     "lines": [
+      2124,
+      2124
+     ],
+     "sha1": "33ffa0c6fc681987"
+    },
+    {
+     "lines": [
+      2202,
+      2203
+     ],
+     "sha1": "61af12171a835438"
+    },
+    {
+     "lines": [
+      2259,
+      2259
+     ],
+     "sha1": "332aed750adfff88"
+    },
+    {
+     "lines": [
+      2355,
+      2356
+     ],
+     "sha1": "6c62dbab1a89be42"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/qcom0-mtk0",
+   "good": "qcom/degrade/good0.log",
+   "bad": "mtk/degrade/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      2178,
+      2178
+     ],
+     "sha1": "81f2dee3130df9f2"
+    },
+    {
+     "lines": [
+      2338,
+      2339
+     ],
+     "sha1": "a42e83905f4e62a1"
+    },
+    {
+     "lines": [
+      2492,
+      2492
+     ],
+     "sha1": "255464d98232bee6"
+    },
+    {
+     "lines": [
+      2659,
+      2660
+     ],
+     "sha1": "520f13afbd28fed6"
+    },
+    {
+     "lines": [
+      2805,
+      2805
+     ],
+     "sha1": "7e14ebda374aab70"
+    },
+    {
+     "lines": [
+      3027,
+      3028
+     ],
+     "sha1": "f31d76edcbd0499b"
+    },
+    {
+     "lines": [
+      3183,
+      3183
+     ],
+     "sha1": "f89bb214d72cad42"
+    },
+    {
+     "lines": [
+      3325,
+      3326
+     ],
+     "sha1": "4dcd27d06ac57d69"
+    },
+    {
+     "lines": [
+      3476,
+      3476
+     ],
+     "sha1": "bbab2e973d199188"
+    },
+    {
+     "lines": [
+      3662,
+      3663
+     ],
+     "sha1": "20e37688784f3bb9"
+    },
+    {
+     "lines": [
+      4028,
+      4028
+     ],
+     "sha1": "213ad3ed17c6c532"
+    },
+    {
+     "lines": [
+      4195,
+      4196
+     ],
+     "sha1": "90b6002055bce4bb"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/qcom1-mtk1",
+   "good": "qcom/degrade/good1.log",
+   "bad": "mtk/degrade/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      2291,
+      2291
+     ],
+     "sha1": "f2bc8eb2ae0e50d2"
+    },
+    {
+     "lines": [
+      2469,
+      2470
+     ],
+     "sha1": "f779b6d74b068e40"
+    },
+    {
+     "lines": [
+      2621,
+      2621
+     ],
+     "sha1": "71d61b2df680a536"
+    },
+    {
+     "lines": [
+      2798,
+      2799
+     ],
+     "sha1": "1c0a334ad1e0081f"
+    },
+    {
+     "lines": [
+      2951,
+      2951
+     ],
+     "sha1": "0ac9e00ef70ab9f9"
+    },
+    {
+     "lines": [
+      3090,
+      3091
+     ],
+     "sha1": "dd6701ce8297b7fa"
+    },
+    {
+     "lines": [
+      3345,
+      3345
+     ],
+     "sha1": "3157c48605e7e66c"
+    },
+    {
+     "lines": [
+      3509,
+      3510
+     ],
+     "sha1": "1ded746aac1558e2"
+    },
+    {
+     "lines": [
+      3708,
+      3708
+     ],
+     "sha1": "5cb8647297f3a568"
+    },
+    {
+     "lines": [
+      3995,
+      3996
+     ],
+     "sha1": "2948dae9d527bfd9"
+    },
+    {
+     "lines": [
+      4151,
+      4151
+     ],
+     "sha1": "a2e450dc8580d35f"
+    },
+    {
+     "lines": [
+      4310,
+      4311
+     ],
+     "sha1": "c0616f84361991ef"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/qcom2-mtk2",
+   "good": "qcom/degrade/good2.log",
+   "bad": "mtk/degrade/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      2477,
+      2477
+     ],
+     "sha1": "76e232b142fa5383"
+    },
+    {
+     "lines": [
+      2622,
+      2623
+     ],
+     "sha1": "45566a52a82fd546"
+    },
+    {
+     "lines": [
+      2777,
+      2777
+     ],
+     "sha1": "bb5cde17e4dd0fbd"
+    },
+    {
+     "lines": [
+      2963,
+      2964
+     ],
+     "sha1": "48899af769d6b7b8"
+    },
+    {
+     "lines": [
+      3103,
+      3103
+     ],
+     "sha1": "8524fd86944a1f49"
+    },
+    {
+     "lines": [
+      3257,
+      3258
+     ],
+     "sha1": "8e803540ab4ed081"
+    },
+    {
+     "lines": [
+      3425,
+      3425
+     ],
+     "sha1": "81259e2e25b1c89e"
+    },
+    {
+     "lines": [
+      3596,
+      3597
+     ],
+     "sha1": "13c459c1c1d63fd0"
+    },
+    {
+     "lines": [
+      3881,
+      3881
+     ],
+     "sha1": "255a5e3e3dc88cf2"
+    },
+    {
+     "lines": [
+      4053,
+      4054
+     ],
+     "sha1": "463482bf4d6c711d"
+    },
+    {
+     "lines": [
+      4207,
+      4207
+     ],
+     "sha1": "cebde3301966f23b"
+    },
+    {
+     "lines": [
+      4365,
+      4366
+     ],
+     "sha1": "c0cc0115cf37bfe7"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/qcom0-qcom0",
+   "good": "qcom/degrade/good0.log",
+   "bad": "qcom/degrade/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1486,
+      1486
+     ],
+     "sha1": "f25bbb2e9e4bf6b6"
+    },
+    {
+     "lines": [
+      1656,
+      1657
+     ],
+     "sha1": "01826f60897c5234"
+    },
+    {
+     "lines": [
+      1796,
+      1796
+     ],
+     "sha1": "1b87e768fe794d2f"
+    },
+    {
+     "lines": [
+      1917,
+      1918
+     ],
+     "sha1": "dcf9ebb5f203d208"
+    },
+    {
+     "lines": [
+      1986,
+      1986
+     ],
+     "sha1": "9b158143fed13bb7"
+    },
+    {
+     "lines": [
+      2114,
+      2115
+     ],
+     "sha1": "aba76951fea51d04"
+    },
+    {
+     "lines": [
+      2202,
+      2202
+     ],
+     "sha1": "abf73d5b825762da"
+    },
+    {
+     "lines": [
+      2407,
+      2408
+     ],
+     "sha1": "cc205a0d2069042a"
+    },
+    {
+     "lines": [
+      2530,
+      2530
+     ],
+     "sha1": "8da5109d66f7651e"
+    },
+    {
+     "lines": [
+      2633,
+      2634
+     ],
+     "sha1": "a07b2b49dc3f705e"
+    },
+    {
+     "lines": [
+      2794,
+      2794
+     ],
+     "sha1": "79a6466572f3aaf8"
+    },
+    {
+     "lines": [
+      4040,
+      4041
+     ],
+     "sha1": "b92e6acc3eefc7a5"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/qcom1-qcom1",
+   "good": "qcom/degrade/good1.log",
+   "bad": "qcom/degrade/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1414,
+      1414
+     ],
+     "sha1": "9ee2cd5df1f81ee9"
+    },
+    {
+     "lines": [
+      1522,
+      1523
+     ],
+     "sha1": "c1c1661a8b88fbf3"
+    },
+    {
+     "lines": [
+      1566,
+      1566
+     ],
+     "sha1": "d8416ab07d31a1e8"
+    },
+    {
+     "lines": [
+      1658,
+      1659
+     ],
+     "sha1": "4816176161432633"
+    },
+    {
+     "lines": [
+      1720,
+      1720
+     ],
+     "sha1": "b076d70f0585c5b2"
+    },
+    {
+     "lines": [
+      1767,
+      1768
+     ],
+     "sha1": "379d749270aaf547"
+    },
+    {
+     "lines": [
+      1865,
+      1865
+     ],
+     "sha1": "b6e0831302c3d5d9"
+    },
+    {
+     "lines": [
+      2035,
+      2036
+     ],
+     "sha1": "139fbd7251c102c4"
+    },
+    {
+     "lines": [
+      2108,
+      2108
+     ],
+     "sha1": "b2d6bac3dd371d64"
+    },
+    {
+     "lines": [
+      2218,
+      2219
+     ],
+     "sha1": "588229b089143895"
+    },
+    {
+     "lines": [
+      2274,
+      2274
+     ],
+     "sha1": "59d74911b36ec6ed"
+    },
+    {
+     "lines": [
+      2397,
+      2398
+     ],
+     "sha1": "eabb18d2e3c5481d"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "degrade/qcom2-qcom2",
+   "good": "qcom/degrade/good2.log",
+   "bad": "qcom/degrade/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1420,
+      1420
+     ],
+     "sha1": "15858900ba7c77d0"
+    },
+    {
+     "lines": [
+      1543,
+      1544
+     ],
+     "sha1": "e6f146425dbd4125"
+    },
+    {
+     "lines": [
+      1635,
+      1635
+     ],
+     "sha1": "75a8a116c5d2e2d4"
+    },
+    {
+     "lines": [
+      1681,
+      1682
+     ],
+     "sha1": "0e8538924eac9d1b"
+    },
+    {
+     "lines": [
+      1769,
+      1769
+     ],
+     "sha1": "7aec500dec8bef9e"
+    },
+    {
+     "lines": [
+      1828,
+      1829
+     ],
+     "sha1": "39f4259b321ae57b"
+    },
+    {
+     "lines": [
+      1869,
+      1869
+     ],
+     "sha1": "1fed23ee1c3438d3"
+    },
+    {
+     "lines": [
+      1970,
+      1971
+     ],
+     "sha1": "e107879d28d576fd"
+    },
+    {
+     "lines": [
+      2124,
+      2124
+     ],
+     "sha1": "33ffa0c6fc681987"
+    },
+    {
+     "lines": [
+      2202,
+      2203
+     ],
+     "sha1": "61af12171a835438"
+    },
+    {
+     "lines": [
+      2259,
+      2259
+     ],
+     "sha1": "332aed750adfff88"
+    },
+    {
+     "lines": [
+      2355,
+      2356
+     ],
+     "sha1": "6c62dbab1a89be42"
+    }
+   ],
+   "groups": {
+    "scenario": "degrade",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "silent"
+   }
+  },
+  {
+   "key": "crash/mtk0-mtk0",
+   "good": "mtk/crash/good0.log",
+   "bad": "mtk/crash/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1876,
+      1879
+     ],
+     "sha1": "bc567177bb8184d5"
+    },
+    {
+     "lines": [
+      1917,
+      1917
+     ],
+     "sha1": "ffca2b633b5701bf"
+    },
+    {
+     "lines": [
+      1941,
+      1941
+     ],
+     "sha1": "4688cb3b2201a858"
+    },
+    {
+     "lines": [
+      2821,
+      2821
+     ],
+     "sha1": "78fb219289b63a0a"
+    },
+    {
+     "lines": [
+      2831,
+      2831
+     ],
+     "sha1": "dd6f2babfb6fd3b6"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/mtk1-mtk1",
+   "good": "mtk/crash/good1.log",
+   "bad": "mtk/crash/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1896,
+      1899
+     ],
+     "sha1": "be7bf0512dcd2264"
+    },
+    {
+     "lines": [
+      1938,
+      1938
+     ],
+     "sha1": "90371715046a0cb8"
+    },
+    {
+     "lines": [
+      1959,
+      1959
+     ],
+     "sha1": "3cd64637d0c71c46"
+    },
+    {
+     "lines": [
+      2099,
+      2099
+     ],
+     "sha1": "546be50b41b8d848"
+    },
+    {
+     "lines": [
+      2105,
+      2105
+     ],
+     "sha1": "b5503a8212073436"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/mtk2-mtk2",
+   "good": "mtk/crash/good2.log",
+   "bad": "mtk/crash/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1913,
+      1916
+     ],
+     "sha1": "afcb88d71456359d"
+    },
+    {
+     "lines": [
+      1951,
+      1951
+     ],
+     "sha1": "5bfcc22a20b243bc"
+    },
+    {
+     "lines": [
+      1971,
+      1971
+     ],
+     "sha1": "5d1f15ee95674c0d"
+    },
+    {
+     "lines": [
+      2103,
+      2104
+     ],
+     "sha1": "c11cbf1a295cc829"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/mtk0-qcom0",
+   "good": "mtk/crash/good0.log",
+   "bad": "qcom/crash/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1266,
+      1270
+     ],
+     "sha1": "b5c2c9cf61cc45f2"
+    },
+    {
+     "lines": [
+      1274,
+      1274
+     ],
+     "sha1": "74527e9f696b065e"
+    },
+    {
+     "lines": [
+      1455,
+      1456
+     ],
+     "sha1": "8a128e5dd13c08f0"
+    },
+    {
+     "lines": [
+      1588,
+      1588
+     ],
+     "sha1": "5744c6d12a83c16d"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/mtk1-qcom1",
+   "good": "mtk/crash/good1.log",
+   "bad": "qcom/crash/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1263,
+      1267
+     ],
+     "sha1": "bcaac027d4a4a061"
+    },
+    {
+     "lines": [
+      1271,
+      1271
+     ],
+     "sha1": "908a5ecd37fc28b2"
+    },
+    {
+     "lines": [
+      1520,
+      1521
+     ],
+     "sha1": "c9cc904989f6eb3a"
+    },
+    {
+     "lines": [
+      1587,
+      1587
+     ],
+     "sha1": "0a4a910834e8a085"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/mtk2-qcom2",
+   "good": "mtk/crash/good2.log",
+   "bad": "qcom/crash/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      2069,
+      2073
+     ],
+     "sha1": "a3906a200eac5f19"
+    },
+    {
+     "lines": [
+      2077,
+      2077
+     ],
+     "sha1": "53ebfc05c1404445"
+    },
+    {
+     "lines": [
+      2362,
+      2362
+     ],
+     "sha1": "543cdfc0192e3340"
+    },
+    {
+     "lines": [
+      2402,
+      2403
+     ],
+     "sha1": "60ea1b4116633cf6"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/qcom0-mtk0",
+   "good": "qcom/crash/good0.log",
+   "bad": "mtk/crash/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1876,
+      1879
+     ],
+     "sha1": "bc567177bb8184d5"
+    },
+    {
+     "lines": [
+      1917,
+      1917
+     ],
+     "sha1": "ffca2b633b5701bf"
+    },
+    {
+     "lines": [
+      1941,
+      1941
+     ],
+     "sha1": "4688cb3b2201a858"
+    },
+    {
+     "lines": [
+      2821,
+      2821
+     ],
+     "sha1": "78fb219289b63a0a"
+    },
+    {
+     "lines": [
+      2831,
+      2831
+     ],
+     "sha1": "dd6f2babfb6fd3b6"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/qcom1-mtk1",
+   "good": "qcom/crash/good1.log",
+   "bad": "mtk/crash/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1896,
+      1899
+     ],
+     "sha1": "be7bf0512dcd2264"
+    },
+    {
+     "lines": [
+      1938,
+      1938
+     ],
+     "sha1": "90371715046a0cb8"
+    },
+    {
+     "lines": [
+      1959,
+      1959
+     ],
+     "sha1": "3cd64637d0c71c46"
+    },
+    {
+     "lines": [
+      2099,
+      2099
+     ],
+     "sha1": "546be50b41b8d848"
+    },
+    {
+     "lines": [
+      2105,
+      2105
+     ],
+     "sha1": "b5503a8212073436"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/qcom2-mtk2",
+   "good": "qcom/crash/good2.log",
+   "bad": "mtk/crash/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      1913,
+      1916
+     ],
+     "sha1": "afcb88d71456359d"
+    },
+    {
+     "lines": [
+      1951,
+      1951
+     ],
+     "sha1": "5bfcc22a20b243bc"
+    },
+    {
+     "lines": [
+      1971,
+      1971
+     ],
+     "sha1": "5d1f15ee95674c0d"
+    },
+    {
+     "lines": [
+      2103,
+      2104
+     ],
+     "sha1": "c11cbf1a295cc829"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/qcom0-qcom0",
+   "good": "qcom/crash/good0.log",
+   "bad": "qcom/crash/bad0.log",
+   "fault": [
+    {
+     "lines": [
+      1266,
+      1270
+     ],
+     "sha1": "b5c2c9cf61cc45f2"
+    },
+    {
+     "lines": [
+      1274,
+      1274
+     ],
+     "sha1": "74527e9f696b065e"
+    },
+    {
+     "lines": [
+      1455,
+      1456
+     ],
+     "sha1": "8a128e5dd13c08f0"
+    },
+    {
+     "lines": [
+      1588,
+      1588
+     ],
+     "sha1": "5744c6d12a83c16d"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/qcom1-qcom1",
+   "good": "qcom/crash/good1.log",
+   "bad": "qcom/crash/bad1.log",
+   "fault": [
+    {
+     "lines": [
+      1263,
+      1267
+     ],
+     "sha1": "bcaac027d4a4a061"
+    },
+    {
+     "lines": [
+      1271,
+      1271
+     ],
+     "sha1": "908a5ecd37fc28b2"
+    },
+    {
+     "lines": [
+      1520,
+      1521
+     ],
+     "sha1": "c9cc904989f6eb3a"
+    },
+    {
+     "lines": [
+      1587,
+      1587
+     ],
+     "sha1": "0a4a910834e8a085"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "control"
+   }
+  },
+  {
+   "key": "crash/qcom2-qcom2",
+   "good": "qcom/crash/good2.log",
+   "bad": "qcom/crash/bad2.log",
+   "fault": [
+    {
+     "lines": [
+      2069,
+      2073
+     ],
+     "sha1": "a3906a200eac5f19"
+    },
+    {
+     "lines": [
+      2077,
+      2077
+     ],
+     "sha1": "53ebfc05c1404445"
+    },
+    {
+     "lines": [
+      2362,
+      2362
+     ],
+     "sha1": "543cdfc0192e3340"
+    },
+    {
+     "lines": [
+      2402,
+      2403
+     ],
+     "sha1": "60ea1b4116633cf6"
+    }
+   ],
+   "groups": {
+    "scenario": "crash",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "control"
+   }
+  },
+  {
+   "key": "same/mtk0-mtk0",
+   "good": "mtk/same/good0.log",
+   "bad": "mtk/same/bad0.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/mtk1-mtk1",
+   "good": "mtk/same/good1.log",
+   "bad": "mtk/same/bad1.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/mtk2-mtk2",
+   "good": "mtk/same/good2.log",
+   "bad": "mtk/same/bad2.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "same",
+    "direction": "mtk->mtk",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/mtk0-qcom0",
+   "good": "mtk/same/good0.log",
+   "bad": "qcom/same/bad0.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/mtk1-qcom1",
+   "good": "mtk/same/good1.log",
+   "bad": "qcom/same/bad1.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/mtk2-qcom2",
+   "good": "mtk/same/good2.log",
+   "bad": "qcom/same/bad2.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "cross",
+    "direction": "mtk->qcom",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/qcom0-mtk0",
+   "good": "qcom/same/good0.log",
+   "bad": "mtk/same/bad0.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/qcom1-mtk1",
+   "good": "qcom/same/good1.log",
+   "bad": "mtk/same/bad1.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/qcom2-mtk2",
+   "good": "qcom/same/good2.log",
+   "bad": "mtk/same/bad2.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "cross",
+    "direction": "qcom->mtk",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/qcom0-qcom0",
+   "good": "qcom/same/good0.log",
+   "bad": "qcom/same/bad0.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/qcom1-qcom1",
+   "good": "qcom/same/good1.log",
+   "bad": "qcom/same/bad1.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "good-vs-good"
+   }
+  },
+  {
+   "key": "same/qcom2-qcom2",
+   "good": "qcom/same/good2.log",
+   "bad": "qcom/same/bad2.log",
+   "fault": [],
+   "groups": {
+    "scenario": "same",
+    "pairing": "same",
+    "direction": "qcom->qcom",
+    "class": "good-vs-good"
+   }
+  }
+ ]
+}

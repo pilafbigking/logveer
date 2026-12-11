@@ -36,6 +36,10 @@ import java.util.UUID;
  *   mem    fill an in-memory cache with 8 MB blocks: 4 blocks normally, with
  *          "oom"=true until the app's own Java heap runs out (it crashes with
  *          OutOfMemoryError; other apps are not affected)
+ *   flow   one scripted app session (init, config/profile/feed requests to the
+ *          local server, token refresh, cache warm-up, render and upload stats);
+ *          "scenario" names a silent fault and "fault"=true injects it (the good
+ *          run of the same scenario runs the same script without it); see Flow.java
  * Logs never contain coordinates or other personal data.
  */
 public class Main extends Activity {
@@ -64,6 +68,10 @@ public class Main extends Activity {
         } else if ("mem".equals(mode)) {
             boolean oom = getIntent().getBooleanExtra("oom", false);
             main.postDelayed(() -> mem(oom), 800);
+        } else if ("flow".equals(mode)) {
+            new Flow(main, getIntent().getStringExtra("scenario"),
+                    getIntent().getBooleanExtra("fault", false)).start();
+            return;
         } else if ("anr".equals(mode)) {
             boolean hang = getIntent().getBooleanExtra("hang", false);
             main.postDelayed(() -> work(hang), 800);
