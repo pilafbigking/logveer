@@ -30,13 +30,14 @@
 - 命令行通过后台进程共享索引（`daemon.rs`，Unix socket，空闲 15 分钟退出）。MCP 首次调用时报告进度。
 - 分发：
   - 已有：发布流程 `.github/workflows/release.yml`（含 MCPB 包 `scripts/build_mcpb.sh`）、`scripts/install.sh`、Homebrew 配方模板、`server.json`（mcpb 包）、`docs/QUICKSTART.md`、`README.en.md`；
-  - 尚未实际跑过发布、未验证 Linux 包与 `brew audit`。
+  - 2026-12-12 手动试跑发布流程（不发布）通过：四个平台的包和 MCPB 包都能构建，Linux x86_64 冒烟测试通过。
+  - 尚未打 `v*` 标签正式发布；macOS 二进制未签名、未公证；未跑 `brew audit`。
 - 仓库目前私有，**公开前要由产品负责人确认**。
 
 ## 下一步
 
 - 小日志：MCP 版仍比命令行版少约 1 例、贵约 0.08 美元，可以考虑在小日志上推荐命令行用法。
-- 分发：打 `v*` 标签实际跑一次发布流程；仓库公开后提交 MCP 目录。
+- 分发：macOS 二进制签名与公证；打 `v*` 标签正式发布；仓库公开后提交 MCP 目录。
 - 发布后用 4–6 周看真实使用。
 
 ## 规矩
