@@ -29,7 +29,8 @@ for arch in x86_64 aarch64; do
   tar -xzf "$assets/logveer-$ver-linux-$arch.tar.gz" -C "$work/x/$arch"
   cp "$work"/x/$arch/*/logveer "$b/server/logveer-linux-$arch"
 done
-unzip -q "$assets/logveer-$ver-windows-x64.zip" -d "$work/x/win"
+# Windows PowerShell writes backslash paths; unzip warns (exit 1) but extracts.
+unzip -q "$assets/logveer-$ver-windows-x64.zip" -d "$work/x/win" || [ $? -eq 1 ]
 cp "$(find "$work/x/win" -name logveer.exe | head -1)" "$b/server/logveer.exe"
 chmod 755 "$b"/server/logveer-*
 cat > "$b/server/logveer-linux.sh" <<'EOF'
