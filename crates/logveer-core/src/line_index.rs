@@ -201,7 +201,7 @@ impl LineIndex {
         }
         let limit = max_matches.clamp(1, 2000);
         let matcher = if !is_regex && case_sensitive {
-            SearchMatcher::Plain(memchr::memmem::Finder::new(query.as_bytes()))
+            SearchMatcher::Plain(Box::new(memchr::memmem::Finder::new(query.as_bytes())))
         } else {
             let pat = if is_regex {
                 query.to_owned()
@@ -299,7 +299,7 @@ impl LineIndex {
 }
 
 enum SearchMatcher<'a> {
-    Plain(memchr::memmem::Finder<'a>),
+    Plain(Box<memchr::memmem::Finder<'a>>),
     Regex(regex::Regex),
 }
 
