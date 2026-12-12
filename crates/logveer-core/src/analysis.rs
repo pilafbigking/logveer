@@ -471,7 +471,14 @@ impl Analysis {
         if !self.filter_stats.is_empty() {
             return Ok(None);
         }
-        guess_app(&self.files.iter().collect::<Vec<_>>())
+        // Read only entries whose template can match: on GB whole-device
+        // logs there are 100k+ `Activity*` entries, each a random disk read.
+        let d = &self.drain;
+        let maybe = |t: u32| {
+            let p = d.template_pattern(t);
+            p.contains("Start proc") || p.contains("START") || p.contains("Displayed")
+        };
+        guess_app_in(&self.files.iter().collect::<Vec<_>>(), &maybe)
     }
 
     /// Absolute file index for a user-facing reference.
@@ -771,13 +778,18 @@ fn launch_re() -> &'static regex::Regex {
 /// <app>/`), then the most often started. `None` when no app is started in
 /// every file or the best two tie. Reads only `Activity*` tagged entries.
 pub fn guess_app(files: &[&IndexedLogFile]) -> Result<Option<String>> {
+    guess_app_in(files, &|_| true)
+}
+
+/// [`guess_app`] reading only entries whose template passes `maybe`.
+fn guess_app_in(files: &[&IndexedLogFile], maybe: &dyn Fn(u32) -> bool) -> Result<Option<String>> {
     use std::collections::HashMap;
     let mut per_file: Vec<HashMap<String, (u32, u32)>> = Vec::with_capacity(files.len());
     for f in files {
         let mut m: HashMap<String, (u32, u32)> = HashMap::new();
         let mut reader = indexer::EntryReader::new(f);
         for (i, module) in f.entry_modules.iter().enumerate() {
-            if !module.is_some_and(|t| t.starts_with("Activity")) {
+            if !module.is_some_and(|t| t.starts_with("Activity")) || !maybe(f.entry_templates[i]) {
                 continue;
             }
             let t = reader.text(i)?;

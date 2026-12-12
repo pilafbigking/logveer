@@ -3,7 +3,10 @@
 
 Arms (same model, same problem description, same answer format):
   agent        coding agent with a log-debugging skill (shell, grep, python on good.log / bad.log)
-  agent_lv     the same agent and skill, plus the `logveer` CLI described in the skill
+  agent_lv     the same agent and skill, plus the Logveer MCP server (`logveer mcp`, index kept
+               in memory between calls) and the usage part of `skills/logveer/SKILL.md`
+  agent_lv_cli the same agent and skill, plus the `logveer` CLI (clues / diff / view; the
+               2026-12-11 and 2026-12-12 runs' `agent_lv`)
   pack         one model call, no tools: description + `logveer clues` Markdown only
 
 Each answer is up to 5 line ranges of bad.log (each at most 40 lines) plus one sentence
@@ -74,6 +77,24 @@ You also have the `logveer` CLI (a log comparison tool) at {bin}:
 Start with `clues`; its line numbers are bad.log line numbers. If good.zip / bad.zip exist
 (Android bugreports), run logveer on the .zip files instead: it understands their structure and
 reports the same line numbers as bad.log."""
+LV_SKILL = os.path.join(ROOT, "skills", "logveer", "SKILL.md")
+
+
+def lv_mcp_tool(d):
+    """The SKILL.md usage section plus this case's absolute paths."""
+    body = open(LV_SKILL, encoding="utf-8").read()
+    body = body.split("<!-- agent -->")[1].split("<!-- /agent -->")[0].strip()
+    good, bad = os.path.join(d, "good.log"), os.path.join(d, "bad.log")
+    if os.path.exists(os.path.join(d, "bad.zip")):
+        good, bad = os.path.join(d, "good.zip"), os.path.join(d, "bad.zip")
+        note = (" These are Android bugreports: give the tools the .zip files (same line numbers as"
+                " bad.log).")
+    else:
+        note = ""
+    return (f"\n\nYou also have the Logveer MCP tools (mcp__logveer__*). Use good_paths [\"{good}\"] and "
+            f"bad_path \"{bad}\".{note}\n\n{body}")
+
+
 PACK = """Problem report: {desc}
 
 Below is a clue pack produced by a log comparison tool from good.log (a run that worked) and
@@ -202,18 +223,25 @@ def covered(regs, truth, tol):
     return any(s - tol <= t <= e + tol for s, e in regs for t in truth)
 
 
-def claude(prompt, cwd, model, tools, budget, timeout):
+def claude(prompt, cwd, model, tools, budget, timeout, mcp=False):
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "json",
            "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
            "--max-budget-usd", str(budget), "--disallowedTools", "WebFetch,WebSearch,Task,Agent"]
+    env = None
+    if mcp:
+        conf = os.path.join(cwd, ".mcp-logveer.json")
+        json.dump({"mcpServers": {"logveer": {"command": LV_BIN, "args": ["mcp"]}}}, open(conf, "w"))
+        cmd += ["--mcp-config", conf]
+        env = {**os.environ, "MCP_TOOL_TIMEOUT": "1800000", "MCP_TIMEOUT": "60000"}
     if tools:
-        cmd += ["--allowedTools", "Bash,Read,Grep,Glob,Write,Edit", "--permission-mode", "acceptEdits"]
+        allowed = "Bash,Read,Grep,Glob,Write,Edit" + (",mcp__logveer" if mcp else "")
+        cmd += ["--allowedTools", allowed, "--permission-mode", "acceptEdits"]
     else:
         cmd += ["--tools", ""]
     cmd[2] = prompt.replace("\x00", "")  # NUL bytes from binary-ish logs cannot go on argv
     t0 = time.time()
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return {"error": "timeout", "wall_s": round(time.time() - t0, 1)}
     except (OSError, ValueError) as e:
@@ -239,8 +267,11 @@ def run_arm(case, arm, base, a):
         p = subprocess.run([LV_BIN, "clues", "--good", good, "--bad", bad, "--hint", case["desc"][:300]],
                            capture_output=True, text=True, timeout=600)
         res = claude(PACK.format(desc=case["desc"], pack=p.stdout), d, a.model, False, a.per_run_usd, a.timeout)
+    elif arm == "agent_lv":
+        res = claude(SKILL.format(desc=case["desc"], tool=lv_mcp_tool(d)), d, a.model, True, a.per_run_usd,
+                     a.timeout, mcp=True)
     else:
-        tool = LV_TOOL.format(bin=LV_BIN) if arm == "agent_lv" else ""
+        tool = LV_TOOL.format(bin=LV_BIN) if arm == "agent_lv_cli" else ""
         res = claude(SKILL.format(desc=case["desc"], tool=tool), d, a.model, True, a.per_run_usd, a.timeout)
     regs = parse_answer(res.pop("text", ""))
     row = {"key": case["key"], "set": case["set"], "group": case["group"], "arm": arm, **res,
