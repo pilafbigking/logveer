@@ -50,6 +50,9 @@ logveer sample --out /tmp/lv && logveer diff --good /tmp/lv/good0.log --good /tm
 
 ## Hook it into your agent (MCP)
 
+**Claude Desktop and other MCPB clients**: download `logveer-mcp-<version>.mcpb` from the
+release page and open it (one file for macOS, Linux and Windows; nothing else to install).
+
 **Claude Code**
 
 ```bash
@@ -73,14 +76,20 @@ Or commit a `.mcp.json` at the root of a project so everyone on the team gets it
 If `logveer` is not on the PATH the agent sees, use the absolute path
 (e.g. `/home/you/.local/bin/logveer`).
 
-The server speaks MCP over stdio. Its tools today: `diff_logs` (ranked differences),
-`get_clues` (a few regions with context, within a byte budget), `find_similar_segments`
-(where a range of the bad log appears in a good one) and `get_lines` (raw lines by
-number). Every tool takes the same file list; an index is reused while the files and
-filter stay the same. Ask your agent to list the tools for the exact parameters.
+The server speaks MCP over stdio. Its tools: `overview` (start here: sizes, kind,
+comparability, suggested app, first page of differences, and whether the logs are small
+enough to read directly), `get_clues` (a few regions with context, within a byte budget),
+`diff` (ranked differences, paged), `count` (instant grep over message templates of both
+sides), `get_lines` (raw lines by number), `find_similar_segments` (where a range of the
+bad log appears in a good one) and `diff_logs` (older JSON form). Every reply is small and
+line-numbered. The first call on a pair indexes it (about 10-20 s per GB on SSD) and
+reports progress to clients that ask for it; later calls take about a second. Copy
+`skills/logveer/SKILL.md` into your agent's skills to teach it the workflow.
 
-The command line works just as well for agents that prefer the shell: `logveer clues`,
-`logveer diff --json`, `logveer view`, `logveer lines`.
+The command line works just as well for agents that prefer the shell: `logveer overview`,
+`logveer clues`, `logveer page`, `logveer count`, `logveer view`. On macOS and Linux these
+share one index through a background `logveer` process (started by the first call, gone
+after 15 idle minutes); set `LOGVEER_NO_DAEMON=1` to run everything in the calling process.
 
 ## Three typical workflows
 
@@ -139,6 +148,10 @@ logveer export   --good <F>... --bad <F> (--html | --md | --txt) <OUT>
 logveer segments --good <F>... --bad <F> --source bad|good:N --lines START:END
 logveer lines    --good <F>... --bad <F> --file bad|good:N --from LINE [--limit N]
 logveer view     <F> [--from LINE] [--limit N]
+logveer overview --good <F>... --bad <F> [--max-bytes N]
+logveer page     --good <F>... --bad <F> [--offset N] [--limit N]
+logveer count    --good <F>... --bad <F> --query 'TEXT|TEXT'
+logveer call     <TOOL> '<JSON arguments>'
 logveer redact   [F|-] [--map]
 logveer sample   --out <DIR> [--size-mb N]
 logveer mcp

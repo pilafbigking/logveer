@@ -177,6 +177,7 @@ pub fn overview(a: &Analysis, sc: &mut Scrub, top_tags: usize, budget: usize) ->
         o.force(&l);
         o.force(&format!("      {}", sc.s(&f.meta.path)));
     }
+    o.force(&size_advice(&fs));
     o.force(&format!(
         "comparability: {:?} ({:?})",
         comp.verdict, comp.mode
@@ -241,6 +242,34 @@ pub fn overview(a: &Analysis, sc: &mut Scrub, top_tags: usize, budget: usize) ->
     }
     o.force(&format!("templates: {}", n(a.drain().template_count())));
     o.finish()
+}
+
+/// Largest file a model can read and grep directly at little cost: up to
+/// [`SMALL_LINES`] lines and [`SMALL_BYTES`] bytes per file.
+pub const SMALL_LINES: usize = 200_000;
+pub const SMALL_BYTES: u64 = 50 << 20;
+
+/// "size: small|large ..." with how to work on logs of that size.
+fn size_advice(fs: &[(FileRef, &IndexedLogFile)]) -> String {
+    let lines = fs
+        .iter()
+        .map(|(_, f)| f.meta.total_raw_lines)
+        .max()
+        .unwrap_or(0);
+    let bytes = fs.iter().map(|(_, f)| f.meta.size_bytes).max().unwrap_or(0);
+    if lines <= SMALL_LINES && bytes <= SMALL_BYTES {
+        format!(
+            "size: small (largest file {} lines, {} MB): read and grep the raw files yourself; use Logveer to point and cross-check",
+            n(lines),
+            bytes.div_ceil(1 << 20)
+        )
+    } else {
+        format!(
+            "size: large (largest file {} lines, {} MB): work from these tools; do not cat, grep or sort the raw files",
+            n(lines),
+            bytes.div_ceil(1 << 20)
+        )
+    }
 }
 
 /// One page of the ranked differences (items `offset..offset+limit`),

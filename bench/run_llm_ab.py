@@ -78,6 +78,7 @@ Start with `clues`; its line numbers are bad.log line numbers. If good.zip / bad
 (Android bugreports), run logveer on the .zip files instead: it understands their structure and
 reports the same line numbers as bad.log."""
 LV_SKILL = os.path.join(ROOT, "skills", "logveer", "SKILL.md")
+MID = os.path.join(ROOT, "bench", "results", "mid-ab-labels-2026-12-12.json")
 
 
 def lv_mcp_tool(d):
@@ -149,9 +150,9 @@ def bug_cases(n):
 LARGE = os.path.join(R.BENCH, "results", "large-ab-labels-2026-12-11.json")
 
 
-def large_cases():
-    """300 MB - 2 GB pairs from `make_large_pairs.py`: plain logcat, raw line numbers."""
-    d = json.load(open(LARGE))
+def large_cases(labels=None):
+    """Pairs from `make_large_pairs.py` (default: the 300 MB - 2 GB set): plain logcat."""
+    d = json.load(open(labels or LARGE))
     out = []
     for p in d["pairs"]:
         out.append({"key": p["key"], "good": os.path.join(d["root"], p["good"]["path"]),
@@ -311,6 +312,8 @@ def main():
             cases += bug_cases(a.bugreports)
         if "large" in a.sets.split(","):
             cases += large_cases()
+        if "mid" in a.sets.split(","):
+            cases += large_cases(MID)
         if "issues" in a.sets.split(","):
             cases += issue_cases()
         cases = [c for c in cases if c["truth"]]

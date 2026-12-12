@@ -13,37 +13,38 @@ every later call returns in about a second and a few KB.
 <!-- agent -->
 ## How to use it
 
-Call **`overview`** first (good_paths, bad_path): sizes, line counts, time spans, log kind,
-comparability, suggested app filter, top tags good vs bad. Then pick the mode by size.
-Line numbers in every reply are raw line numbers of the original files.
+Call **`overview`** first (good_paths, bad_path). It shows sizes, line counts, time spans,
+log kind, comparability, the suggested app filter, top tags, and page 1 of the ranked
+differences, and its `size:` line says which mode to use. Line numbers in every reply are
+raw line numbers of the original files.
 
-### Small logs (under about 200,000 lines and 50 MB)
+### Small logs (`size: small`: every file at most 200,000 lines and 50 MB)
 
-Reading these directly is cheap, and the raw files are the ground truth. Use Logveer to get
-pointed, then do your own analysis as you would without it:
+Reading these directly is cheap, and the raw files are the ground truth. Logveer points;
+you do the analysis:
 
-1. **`get_clues`** once (add `hint: {"description": "<problem report>"}` and `app` if known)
-   for the top candidate regions.
-2. Read and grep the raw files yourself (both logs), write small scripts if useful, and
-   compare the flow step by step. A fault may be in none of Logveer's views, e.g. two
-   adjacent single lines swapped, or one number that changed.
+1. Optionally **`get_clues`** once (with `hint: {"description": "<problem report>"}` and
+   `app` if known) for context around the top regions.
+2. Read and grep both raw files yourself, write small scripts if useful, and compare the
+   flow step by step. A fault may be in none of Logveer's views, e.g. two adjacent single
+   lines swapped, or one number that changed.
 3. Use `count` / `diff` only to cross-check a hypothesis.
 
-### Large logs (more than that)
+### Large logs (`size: large`)
 
 Work from the index, not from the raw files: do not `cat`, `grep`, `sort | uniq -c` or open
-them yourself; each pass costs minutes and floods your context.
+them yourself; each pass costs minutes and floods your context. The first call indexes the
+logs (about 10-20 s per GB on SSD, longer on slow disks); later calls take about a second.
 
 1. If the logs are whole-device Android logs and you know the app, pass
    `filter: {"apps": ["<package>"]}` to later calls (other processes dropped, system reports
    about the app kept). Use the same filter on every call: a new filter means a new index.
 2. **`get_clues`** (with `hint` and `app`): up to 5 regions of the bad log, best first, each
    with context and the matching part of the good log. Crashes / ANRs / kills come first.
-3. **`diff`**: ranked differences, one line each: `#id` template, category (OnlyInBad,
+3. **`diff`**: more ranked differences, one line each: `#id` template, category (OnlyInBad,
    OnlyInGood = missing from bad, FreqSpike, FreqDrop, NumericDrift), counts good/bad,
-   first line. Page 1 also lists the first divergence, slower steps and order inversions.
-   Page with `offset` from `more: offset=N`. With an app filter it often shows silent faults
-   (a missing, slower, reordered or repeated step, a changed number) that are drowned in the
+   first line. Page with `offset`. With an app filter it often shows silent faults (a
+   missing, slower, reordered or repeated step, a changed number) that are drowned in the
    whole-device diff, so run it filtered too when the problem is about one app.
 4. **`count`** (`query: "text|other text"` or `template_ids`): an instant grep over message
    templates of both sides with per-file counts and first line numbers, to test a
@@ -84,8 +85,9 @@ timeout if your client cuts it off, e.g. `MCP_TOOL_TIMEOUT=1800000 claude`.
 
 ### Without MCP
 
-The same views exist on the command line (each run re-reads the files, so prefer MCP for
-more than two or three calls on large logs):
+The same views exist on the command line. On macOS and Linux they share one index through
+a background `logveer` process (started by the first call, gone after 15 idle minutes), so
+only the first call on a pair is slow:
 
 ```bash
 logveer overview --good good.log --bad bad.log

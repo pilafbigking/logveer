@@ -63,11 +63,26 @@ logveer redact app.log --map
 claude mcp add logveer -- /绝对路径/target/release/logveer mcp
 ```
 
-提供三个工具：`diff_logs`、`find_similar_segments`、`get_lines`。
+Claude Desktop：在 Release 页面下载 `logveer-mcp-<版本>.mcpb` 后打开即可。这一个文件同时支持 macOS、Linux 和 Windows。
+
+工具：
+
+- `overview`：从这里开始。返回各文件概况、可比性、建议筛选的 App、第一页差异，并按大小提示用哪种方式查。
+- `get_clues`：线索包。
+- `diff`：差异分页。
+- `count`：在模板上 grep，好坏两边对照。
+- `get_lines`：按行号读原文。
+- `find_similar_segments`：在另一份日志里找相似的片段。
+- `diff_logs`：旧版 JSON 接口。
+
+给大模型的用法说明在 [`skills/logveer/SKILL.md`](skills/logveer/SKILL.md)。
+
+**大日志与小日志：** 只要有一份文件超过 20 万行或 50 MB，就是大日志。大日志上，大模型应通过 Logveer 的工具查，不要自己读原文。其余都是小日志，大模型直接读、grep 原文，Logveer 只用来指位置和对照。
 
 - 返回内容默认先脱敏，传 `redact: false` 可关闭。
 - 都可传 `filter: {"apps": [...], "pids": [...], "tags": [...]}`，只对比部分进程或 tag。
-- 同一组文件和筛选条件不变时，复用上次的索引。
+- 同一组文件和筛选条件不变时，复用上次的索引。第一次调用要建索引（内置 SSD 上每 GB 约 10–20 s），客户端要求时会报进度。
+- 命令行的 `overview` / `page` / `count` / `clues` / `call` 在 macOS 和 Linux 上共用一份索引：第一次调用会启动一个后台 `logveer` 进程，空闲 15 分钟后自动退出。设 `LOGVEER_NO_DAEMON=1` 可关闭。
 
 **为什么要筛选：** 整机日志里其他 App 的后台活动每次都不一样，不筛选时正常对正常也会报上百条（见 [bench/README.md](bench/README.md)）。
 

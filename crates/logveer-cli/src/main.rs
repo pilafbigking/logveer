@@ -1,5 +1,6 @@
 //! `logveer` command line and local MCP server (SPEC.md §4).
 
+mod daemon;
 mod html;
 mod mcp;
 mod report;
@@ -55,7 +56,10 @@ apps otherwise dominates the result.
 overview, page, count: the agent-oriented views of `logveer mcp` (small,
   line-numbered, redacted unless --no-redact, cut at --max-bytes, default 4000,
   with a `more: ...` line to page on). They take --app/--pid/--tag as a filter.
-  Each run re-reads the files; the MCP server keeps them indexed between calls.
+  On macOS and Linux these, clues and call share one index: the first run
+  starts a background `logveer` that keeps the last two analyses and exits
+  after 15 idle minutes, so later runs on the same files answer in about a
+  second. LOGVEER_NO_DAEMON=1 runs everything in this process instead.
 
 clues: a few regions of the bad log where it differs, with the lines around
   them and the most similar part of a good log, as a Markdown prompt to paste
@@ -88,6 +92,7 @@ fn main() -> ExitCode {
         Some("page") => cmd_tool("diff", &args[1..]),
         Some("count") => cmd_tool("count", &args[1..]),
         Some("call") => cmd_call(&args[1..]),
+        Some("__daemon") => daemon::serve(),
         Some("-V" | "--version" | "version") => {
             println!("logveer {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -302,7 +307,7 @@ fn abs_path(p: &str) -> String {
 fn cmd_tool(name: &str, args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
     let v = tool_args(&a)?;
-    print!("{}", mcp::Server::default().call(name, &v)?);
+    print!("{}", daemon::call(name, &v)?);
     Ok(())
 }
 
@@ -312,7 +317,7 @@ fn cmd_call(args: &[String]) -> Result<(), String> {
         Some(j) => serde_json::from_str(j).map_err(|e| format!("arguments: {e}"))?,
         None => serde_json::json!({}),
     };
-    let t = mcp::Server::default().call(name, &v)?;
+    let t = daemon::call(name, &v)?;
     println!("{}", t.trim_end());
     Ok(())
 }
@@ -624,8 +629,67 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
 }
 
 /// Clue pack for an AI prompt: Markdown, or `--json`.
+/// `clues` with only the flags the MCP tool takes: through the shared index.
+fn clues_via_daemon(a: &Args) -> Result<Option<String>, String> {
+    const SIMPLE: &[&str] = &[
+        "--good",
+        "--bad",
+        "--hint",
+        "--app",
+        "--regions",
+        "--budget",
+        "--context",
+        "--lang",
+        "--no-redact",
+        "--domain",
+        "--out",
+    ];
+    if a.pairs.iter().any(|(k, _)| !SIMPLE.contains(&k.as_str()))
+        || !a.positional.is_empty()
+        || !logveer_core::decoder::load_decoder_rules().is_empty()
+    {
+        return Ok(None);
+    }
+    let mut v = serde_json::json!({
+        "good_paths": a.all("--good").iter().map(|p| abs_path(p)).collect::<Vec<_>>(),
+        "bad_path": abs_path(&a.req("--bad")?),
+        "redact": !a.flag("--no-redact"),
+    });
+    for (flag, key) in [
+        ("--regions", "max_regions"),
+        ("--budget", "budget_bytes"),
+        ("--context", "context_lines"),
+    ] {
+        if a.one(flag).is_some() {
+            v[key] = serde_json::json!(a.num(flag, 0)?);
+        }
+    }
+    for (flag, key) in [("--app", "app"), ("--lang", "lang"), ("--domain", "domain")] {
+        if let Some(x) = a.one(flag) {
+            v[key] = serde_json::json!(x);
+        }
+    }
+    if let Some(h) = a.one("--hint").filter(|h| !h.trim().is_empty()) {
+        v["hint"] = serde_json::json!({"description": h});
+    }
+    daemon::call("get_clues", &v).map(Some)
+}
+
 fn cmd_clues(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
+    if let Some(body) = clues_via_daemon(&a)? {
+        return match a.one("--out") {
+            Some(out) => {
+                std::fs::write(&out, &body).map_err(|e| format!("{out}: {e}"))?;
+                eprintln!("wrote {out}: {} bytes of Markdown", body.len());
+                Ok(())
+            }
+            None => {
+                print!("{body}");
+                Ok(())
+            }
+        };
+    }
     let mut cfg = diff_config(&a)?;
     let lang = match a.one("--lang") {
         None => Lang::En,

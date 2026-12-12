@@ -160,7 +160,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--labels", default=os.path.join(R.BENCH, "results", "large-ab-labels-2026-12-11.json"))
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--sizes", default=",".join(map(str, SIZES_MB)),
+                    help="comma list of pair sizes in MB, one pair each (default: the 300 MB - 2 GB set)")
     a = ap.parse_args()
+    sizes = [int(x) for x in a.sizes.split(",")]
     rnd = random.Random(a.seed)
     tmp = tempfile.mkdtemp(prefix="lv_large_")
     cases = [c for c in R.dualphone_cases(False, tmp) if c["groups"]["class"] == "silent"]
@@ -169,13 +172,14 @@ def main():
         by.setdefault(c["groups"]["scenario"], []).append(c)
     pick = [rnd.choice(v) for _, v in sorted(by.items())]
     rest = [c for c in cases if c not in pick]
-    pick += rnd.sample(rest, len(SIZES_MB) - len(pick))
+    pick = pick[: len(sizes)]
+    pick += rnd.sample(rest, max(0, len(sizes) - len(pick)))
     for c in pick:
         c["truth"] = R.bugreport_truth(c)
     vendors = {os.path.relpath(c[side], os.path.join(tmp, "dualphone")).split(os.sep)[0]
                for c in pick for side in ("good", "bad")}
-    with concurrent.futures.ProcessPoolExecutor(len(SIZES_MB)) as ex:
-        out = list(ex.map(build, [(c, mb, i, a.seed, a.out, tmp, sorted(vendors)) for i, (c, mb) in enumerate(zip(pick, SIZES_MB))]))
+    with concurrent.futures.ProcessPoolExecutor(len(sizes)) as ex:
+        out = list(ex.map(build, [(c, mb, i, a.seed, a.out, tmp, sorted(vendors)) for i, (c, mb) in enumerate(zip(pick, sizes))]))
     shutil.rmtree(tmp, ignore_errors=True)
     json.dump({"description": __doc__.strip().split("\n\n")[1], "root": a.out, "pairs": out},
               open(a.labels, "w"), indent=1)

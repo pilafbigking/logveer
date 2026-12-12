@@ -235,6 +235,37 @@ impl Drop for Mcp {
     }
 }
 
+/// With a progress token the first call reports indexing progress before
+/// its reply, and the reply is the same as without one.
+#[test]
+fn mcp_progress_notifications() {
+    let (d, _) = sample();
+    let base = json!({"good_paths": [p(&d, "good0.log")], "bad_path": p(&d, "bad.log")});
+    let mut plain = Mcp::start();
+    let (_, want) = plain.tool("overview", base.clone());
+
+    let mut m = Mcp::start();
+    m.send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "overview", "arguments": base, "_meta": {"progressToken": "t1"}}}));
+    let mut progress = Vec::new();
+    let reply = loop {
+        let mut line = String::new();
+        m.out.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["method"] == "notifications/progress" {
+            assert_eq!(v["params"]["progressToken"], "t1");
+            progress.push(v["params"]["progress"].as_u64().unwrap());
+        } else {
+            break v;
+        }
+    };
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["result"]["content"][0]["text"], json!(want));
+    assert_eq!(progress.first(), Some(&0), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100), "{progress:?}");
+    assert!(progress.windows(2).all(|w| w[0] <= w[1]), "{progress:?}");
+}
+
 #[test]
 fn mcp_end_to_end() {
     let (d, truth) = sample();
@@ -394,6 +425,56 @@ fn mcp_agent_views() {
     a["end_line"] = json!(3);
     let (err, t) = m.tool("get_lines", a);
     assert!(!err && t.lines().count() == 3, "{t}");
+}
+
+/// The CLI's shared index: same replies as running in process, through one
+/// background process in a private socket folder.
+#[cfg(unix)]
+#[test]
+fn cli_shared_index() {
+    let (d, _) = sample();
+    let runtime = tempfile::tempdir().unwrap();
+    let (g, b) = (p(&d, "good0.log"), p(&d, "bad.log"));
+    let run = |args: &[&str], direct: bool| {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("LOGVEER_DAEMON_IDLE_SECS", "5");
+        if direct {
+            c.env("LOGVEER_NO_DAEMON", "1");
+        }
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for args in [
+        vec!["overview", "--good", &g, "--bad", &b],
+        vec!["page", "--good", &g, "--bad", &b, "--limit", "3"],
+        vec![
+            "count",
+            "--good",
+            &g,
+            "--bad",
+            &b,
+            "--query",
+            "retry connect",
+        ],
+        vec!["clues", "--good", &g, "--bad", &b, "--hint", "login fails"],
+    ] {
+        let shared = run(&args, false);
+        assert_eq!(shared, run(&args, true), "{args:?}");
+        assert_eq!(shared, run(&args, false), "{args:?} second call");
+    }
+    let socks: Vec<_> = std::fs::read_dir(runtime.path())
+        .unwrap()
+        .flatten()
+        .flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten())
+        .collect();
+    assert_eq!(socks.len(), 1, "one socket: {socks:?}");
 }
 
 #[test]

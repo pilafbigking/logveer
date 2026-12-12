@@ -7,6 +7,7 @@
 #   logveer-<ver>-linux-x86_64.tar.gz      (static, musl)
 #   logveer-<ver>-linux-aarch64.tar.gz     (static, musl)
 #   logveer-<ver>-windows-x64.zip
+#   logveer-mcp-<ver>.mcpb               (MCP bundle, all platforms; scripts/build_mcpb.sh)
 #   SHA256SUMS
 name: release
 
@@ -89,8 +90,26 @@ jobs:
           name: windows
           path: dist/*.zip
 
-  release:
+  mcpb:
     needs: [macos, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - run: scripts/build_mcpb.sh assets dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcpb
+          path: dist/*.mcpb
+
+  release:
+    needs: [macos, linux, windows, mcpb]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

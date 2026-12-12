@@ -84,10 +84,13 @@ DATA = os.path.join(os.path.dirname(ROOT), "logfork-data")
 if not os.path.isdir(DATA):  # worktree: .claude/worktrees/<name>
     DATA = os.path.normpath(os.path.join(ROOT, "..", "..", "..", "..", "logfork-data"))
 ISSUE_ROOT = "/Volumes/Expansion/log/issue-benchmarks"
-HUMAN = [os.path.join(BENCH, "results", f"human-labels-large-dev{s}-2026-12-10.json") for s in ("", "-2", "-3")]
-COMPAR = os.path.join(BENCH, "results", "comparability-labels-2026-12-10.json")
-XPLAT = os.path.join(BENCH, "results", "xplatform-labels-2026-12-10.json")
-BUGREPORT = os.path.join(BENCH, "results", "bugreport-labels-2026-12-11.json")
+# Labels built on third-party logs are kept outside the public repository:
+# LOGVEER_INTERNAL_RESULTS points at the folder that holds them.
+INTERNAL = os.environ.get("LOGVEER_INTERNAL_RESULTS") or os.path.join(BENCH, "results")
+HUMAN = [os.path.join(INTERNAL, f"human-labels-large-dev{s}-2026-12-10.json") for s in ("", "-2", "-3")]
+COMPAR = os.path.join(INTERNAL, "comparability-labels-2026-12-10.json")
+XPLAT = os.path.join(INTERNAL, "xplatform-labels-2026-12-10.json")
+BUGREPORT = os.path.join(INTERNAL, "bugreport-labels-2026-12-11.json")
 DUALPHONE = os.environ.get("DUALPHONE_LABELS") or os.path.join(BENCH, "results", "dualphone-labels-2026-12-11.json")
 DUALPHONE_ROOT = os.environ.get("DUALPHONE_ROOT") or os.path.join(DATA, "android", "dualphone")
 PROBE_PKG = "dev.logveer.probe"

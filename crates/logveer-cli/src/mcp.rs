@@ -9,7 +9,7 @@
 
 use crate::report::{self, Scrub};
 use crate::tools::{self, CountArgs, DEFAULT_BUDGET};
-use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter};
+use logveer_core::analysis::{Analysis, AnalysisOptions, EntryFilter, Input};
 use logveer_core::analysis::{ComparabilityReport, FileRef};
 use logveer_core::clues::{self, ClueOptions, Lang};
 use logveer_core::diff_engine::DiffConfig;
@@ -26,6 +26,10 @@ const PROTOCOL: &str = "2025-06-18";
 
 type Key = (Vec<(PathBuf, u64, Option<SystemTime>)>, EntryFilter);
 
+/// Differences appended to `overview`, and their byte budget.
+const OVERVIEW_DIFFS: usize = 5;
+const OVERVIEW_DIFF_BYTES: usize = 2000;
+
 /// Analyses kept at once (good/bad with and without an app filter).
 const CACHE: usize = 2;
 
@@ -40,12 +44,22 @@ struct Entry {
 pub struct Server {
     /// Most recently used last.
     cache: Vec<Entry>,
+    /// Sends a JSON-RPC notification to the client (MCP over stdio only).
+    notify: Option<Box<dyn FnMut(Value)>>,
+    /// `_meta.progressToken` of the request being served, if the client sent one.
+    progress_token: Option<Value>,
 }
 
 pub fn serve() -> std::io::Result<()> {
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
-    let mut server = Server::default();
+    let mut server = Server {
+        notify: Some(Box::new(|v: Value| {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{v}");
+            let _ = out.flush();
+        })),
+        ..Server::default()
+    };
     for line in stdin.lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -56,6 +70,7 @@ pub fn serve() -> std::io::Result<()> {
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(r) = resp {
+            let mut stdout = std::io::stdout().lock();
             writeln!(stdout, "{r}")?;
             stdout.flush()?;
         }
@@ -158,7 +173,7 @@ fn tools() -> Value {
     json!({"tools": [
         {
             "name": "overview",
-            "description": "First call on a log pair. Per file: lines, entries, size, time span, kind; comparability; suggested app filter and domain; top tags good vs bad. Indexes the files once (large files: about 1 min per GB on slow disks); later calls on the same files are instant.",
+            "description": "Start here: sizes, time spans and kind of each log, comparability, suggested app filter and domain, top tags good vs bad, and the first page of ranked differences; its size line says whether to read the raw files yourself (small) or work from these tools (large). Indexes the files once (about 10-20 s per GB on SSD, longer on slow disks; progress is reported); later calls on the same files take about a second.",
             "inputSchema": {"type": "object", "properties": overview, "required": req}
         },
         {
@@ -221,7 +236,13 @@ impl Server {
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                match self.call(name, &args) {
+                self.progress_token = params
+                    .get("_meta")
+                    .and_then(|m| m.get("progressToken"))
+                    .cloned();
+                let res = self.call(name, &args);
+                self.progress_token = None;
+                match res {
                     Ok(t) => ok(
                         id,
                         json!({"content": [{"type": "text", "text": t}], "isError": false}),
@@ -292,8 +313,7 @@ impl Server {
                     filter,
                     ..AnalysisOptions::default()
                 };
-                let analysis =
-                    Analysis::open_paths(&good, &bad, &opts).map_err(|e| e.to_string())?;
+                let analysis = self.open(&good, &bad, &opts)?;
                 if self.cache.len() >= CACHE {
                     self.cache.remove(0);
                 }
@@ -308,6 +328,47 @@ impl Server {
         let e = self.cache.remove(at);
         self.cache.push(e);
         Ok(self.cache.last_mut().expect("just pushed"))
+    }
+
+    /// Opens and indexes the logs; with a progress token, reports how far
+    /// indexing is (`notifications/progress`, 0-100) while it runs.
+    fn open(
+        &mut self,
+        good: &[PathBuf],
+        bad: &std::path::Path,
+        opts: &AnalysisOptions,
+    ) -> Result<Analysis, String> {
+        let (Some(token), Some(notify)) = (self.progress_token.clone(), self.notify.as_mut())
+        else {
+            return Analysis::open_paths(good, bad, opts).map_err(|e| e.to_string());
+        };
+        let mut send = |pct: u64, msg: &str| {
+            notify(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": {"progressToken": token, "progress": pct, "total": 100, "message": msg}
+            }))
+        };
+        let staged = Analysis::start(
+            good.iter().cloned().map(Input::Path).collect(),
+            Input::Path(bad.to_path_buf()),
+            opts,
+        )
+        .map_err(|e| e.to_string())?;
+        send(0, "lines readable; indexing");
+        let mut last = 0;
+        while !staged.is_ready() {
+            let (done, total) = staged.progress();
+            let pct = (done * 100).checked_div(total).unwrap_or(0).min(99);
+            if pct >= last + 5 {
+                send(pct, "indexing");
+                last = pct;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let a = staged.wait().map_err(|e| e.to_string())?;
+        send(100, "indexed");
+        Ok(a)
     }
 
     fn analysis(&mut self, args: &Value) -> Result<&Analysis, String> {
@@ -352,7 +413,22 @@ impl Server {
         let top = uint(args, "top_tags", 15).min(100);
         let budget = uint(args, "max_bytes", DEFAULT_BUDGET);
         let a = self.analysis(args)?;
-        Ok(Value::String(tools::overview(a, &mut sc, top, budget)))
+        let mut t = tools::overview(a, &mut sc, top, budget);
+        // Page 1 of the diff too, so the next call can already be targeted.
+        let (a, s, _, _) = self.diff_of(args)?;
+        t.push('\n');
+        t.push_str(&tools::diff_page(
+            a,
+            s,
+            0,
+            OVERVIEW_DIFFS,
+            OVERVIEW_DIFF_BYTES,
+            &mut sc,
+        ));
+        t.push_str("\n(next: get_clues with the problem description, or diff offset=");
+        t.push_str(&OVERVIEW_DIFFS.to_string());
+        t.push_str(" for more)\n");
+        Ok(Value::String(t))
     }
 
     fn diff_page(&mut self, args: &Value) -> Result<Value, String> {

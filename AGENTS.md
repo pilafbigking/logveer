@@ -12,28 +12,30 @@
 
 ## 现状（2026-12-12）
 
-- 核心与命令行、MCP 都已完成，共 258 个 Rust 测试（模块见 `SPEC.md`“架构”）。
+- 核心与命令行、MCP 都已完成，共 260 个 Rust 测试（模块见 `SPEC.md`“架构”）。
 - 大日志性能：
   - 2 GB + 2 GB 在内置 SSD 上 diff 18.6 s，峰值 1.49 GB；
   - 按 App 筛选时峰值 1.04 GB；
   - `.gz` / bugreport `.zip` 直接打开。
 - 大模型 A/B：
 
-  | 日志 | MCP 版 | 命令行版 | 不用 Logveer |
+  | 日志 | MCP 版（第 4 版） | 命令行版 | 不用 Logveer |
   | :--- | :--- | :--- | :--- |
-  | 大日志 10 对 | 9/10，每找到一个 0.20–0.23 美元 | 8/10，0.27 美元 | 8/10，0.43 美元 |
-  | 小日志 11 例 | 7–8/11 | 9–10/11 | — |
+  | 大日志 10 对（300 MB–2 GB） | 10/10，每找到一个 0.17 美元 | 8/10，0.27 美元（旧版） | 8/10，0.43 美元 |
+  | 中日志 6 对（20–100 MB） | 6/6，0.20 美元 | — | 4/6，0.33 美元 |
+  | 小日志 11 例 | 3 轮 10、9、8，0.22 美元 | 10/11，0.14 美元 | 6/11 |
 
-  小日志上 MCP 版仍偏低，尚未判断清楚。详见 `bench/README.md`。
+  详见 `bench/README.md`。
+- 大日志与小日志：只要有一份文件超过 20 万行或 50 MB，就是大日志，大模型只通过工具查；其余为小日志，大模型自己读原文，Logveer 用来指位置（`tools.rs` 的 `SMALL_LINES` / `SMALL_BYTES`）。
+- 命令行通过后台进程共享索引（`daemon.rs`，Unix socket，空闲 15 分钟退出）。MCP 首次调用时报告进度。
 - 分发：
-  - 已有：发布流程 `.github/workflows/release.yml`、`scripts/install.sh`、Homebrew 配方模板、`server.json`、`docs/QUICKSTART.md`、`README.en.md`；
+  - 已有：发布流程 `.github/workflows/release.yml`（含 MCPB 包 `scripts/build_mcpb.sh`）、`scripts/install.sh`、Homebrew 配方模板、`server.json`（mcpb 包）、`docs/QUICKSTART.md`、`README.en.md`；
   - 尚未实际跑过发布、未验证 Linux 包与 `brew audit`。
 - 仓库目前私有，**公开前要由产品负责人确认**。
 
 ## 下一步
 
-- 小日志：每例重复 3 次以上，分清 MCP 版与命令行版的差距，再决定是否修改 skill。
-- 让命令行也共享索引（常驻进程或磁盘缓存）。
+- 小日志：MCP 版仍比命令行版少约 1 例、贵约 0.08 美元，可以考虑在小日志上推荐命令行用法。
 - 分发：打 `v*` 标签实际跑一次发布流程；仓库公开后提交 MCP 目录。
 - 发布后用 4–6 周看真实使用。
 
