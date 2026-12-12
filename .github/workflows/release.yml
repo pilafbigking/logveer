@@ -35,7 +35,6 @@ jobs:
           ver=$(cargo pkgid -p logveer-cli | sed 's/.*[#@]//')
           test "v$ver" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != Cargo version $ver"; exit 1; }
       - run: cargo fmt --all --check
-      # The frozen desktop crate (src-tauri) needs webkit; checks cover the CLI and core.
       - run: cargo clippy -p logveer-core -p logveer-cli --all-targets -- -D warnings
       - run: cargo test -p logveer-core -p logveer-cli
 

@@ -36,11 +36,42 @@ pub struct DecoderRule {
     pub timeout_secs: u64,
 }
 
-pub fn decoders_config_path() -> Option<PathBuf> {
-    crate::activation::store_dir().map(|d| d.join(DECODERS_FILE))
+/// Logveer's config folder (`LOGVEER_CONFIG_DIR`, else macOS
+/// `~/Library/Application Support/com.pilafbigking.logveer`, Windows
+/// `%APPDATA%\\com.pilafbigking.logveer`, Linux `$XDG_CONFIG_HOME` or `~/.config`).
+fn config_dir() -> Option<std::path::PathBuf> {
+    const ID: &str = "com.pilafbigking.logveer";
+    if let Some(d) = std::env::var_os("LOGVEER_CONFIG_DIR") {
+        return Some(d.into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(ID))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|h| {
+            std::path::PathBuf::from(h)
+                .join("Library/Application Support")
+                .join(ID)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|c| c.join(ID))
+    }
 }
 
-/// Load saved external decoder rules from `store_dir()/decoders.json`.
+pub fn decoders_config_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join(DECODERS_FILE))
+}
+
+/// Load saved external decoder rules from `config_dir()/decoders.json`.
 /// Returns an empty list if missing or unreadable.
 pub fn load_decoder_rules() -> Vec<DecoderRule> {
     let Some(path) = decoders_config_path() else {
@@ -52,7 +83,7 @@ pub fn load_decoder_rules() -> Vec<DecoderRule> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-/// Persist external decoder rules to `store_dir()/decoders.json` with `0600`
+/// Persist external decoder rules to `config_dir()/decoders.json` with `0600`
 /// permissions on Unix.
 pub fn save_decoder_rules(rules: &[DecoderRule]) -> Result<()> {
     let Some(path) = decoders_config_path() else {

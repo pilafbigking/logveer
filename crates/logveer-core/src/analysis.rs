@@ -1,6 +1,5 @@
 //! One analysis session: N good baselines + 1 bad file indexed through one
-//! shared Drain, plus the operations the CLI, MCP server and (later) the
-//! desktop app need. Owner: wave 2.
+//! shared Drain, plus the operations the CLI and MCP server need. Owner: wave 2.
 //!
 //! File numbering: good files are `0..n_good` (in the order given), the bad
 //! file is `n_good`. [`FileRef`] converts between the user-facing

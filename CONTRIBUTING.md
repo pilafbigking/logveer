@@ -32,7 +32,6 @@ before/after numbers of the evaluation scripts in `bench/` (see `bench/README.md
 
 - New dependencies must be MIT, Apache-2.0, BSD, ISC, Zlib or Unicode licensed.
 - Commit messages in English.
-- The desktop app in `src-tauri/` and `src/` is frozen; changes there are unlikely to be merged.
 
 Project conventions for contributors and AI sessions are in `AGENTS.md`; the product
 spec is `SPEC.md` (both in Chinese).

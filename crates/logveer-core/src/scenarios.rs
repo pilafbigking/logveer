@@ -1,5 +1,5 @@
-//! The three built-in sample scenarios shown on the desktop welcome page
-//! (SPEC §4): each is two good runs and one bad run of the same system, with
+//! Built-in sample scenarios
+//! Each is two good runs and one bad run of the same system, with
 //! one known fault in the bad run. Unlike [`crate::synth`] (one generic
 //! Android log for tests and benchmarks), each scenario has its own log
 //! format and a fault story an engineer would recognise:
@@ -80,7 +80,7 @@ pub struct ScenarioTruth {
     pub warning_line: Option<usize>,
 }
 
-/// Two good runs and one bad run: the seeds used by the desktop app.
+/// Two good runs and one bad run, with fixed seeds.
 pub const SAMPLE_SEEDS: [(u64, bool); 3] = [(11, false), (22, false), (33, true)];
 
 struct Rng(u64);

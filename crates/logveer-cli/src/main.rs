@@ -499,8 +499,7 @@ fn resolve_auto_domain(a: &Args, an: &Analysis, cfg: &mut DiffConfig) {
     }
 }
 
-/// Report export; redacted unless `--no-redact`. `--html` requires Pro;
-/// `--md` and `--txt` work in both Free and Pro.
+/// Report export (`--html`, `--md` or `--txt`); redacted unless `--no-redact`.
 fn cmd_export(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args)?;
     let html_out = a.one("--html");

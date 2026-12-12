@@ -5,7 +5,6 @@
 //! own branch; public signatures declared here are the contract between them.
 //! Change a signature only together with every caller, and say so in the report.
 
-pub mod activation;
 pub mod analysis;
 pub mod bugreport;
 pub mod bundle;
@@ -18,7 +17,6 @@ pub mod error;
 pub mod hint;
 pub mod incidents;
 pub mod indexer;
-pub mod license;
 pub mod line_index;
 pub mod models;
 pub mod modem;
