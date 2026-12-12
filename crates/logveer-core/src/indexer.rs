@@ -1203,6 +1203,68 @@ pub fn read_entry_message(file: &IndexedLogFile, entry: usize) -> Result<String>
     )))
 }
 
+/// Bytes read ahead per disk read by [`EntryReader`]: large enough that a
+/// scan over scattered entries reads the file nearly sequentially (a USB
+/// hard disk seeks in ~10 ms).
+const READER_WINDOW: usize = 4 << 20;
+
+/// Reads the text of many entries of one file, in any order but fastest in
+/// ascending order: one open file handle, and each disk read takes a 4 MiB
+/// window that serves the following entries too. Same text as
+/// [`read_entry_text`]; for loops over thousands of scattered entries, where
+/// one open + read per entry dominates (and on a slow disk takes minutes).
+pub struct EntryReader<'a> {
+    file: &'a IndexedLogFile,
+    handle: Option<File>,
+    buf: Vec<u8>,
+    win_start: u64,
+}
+
+impl<'a> EntryReader<'a> {
+    pub fn new(file: &'a IndexedLogFile) -> Self {
+        Self {
+            file,
+            handle: None,
+            buf: Vec::new(),
+            win_start: 0,
+        }
+    }
+
+    /// Text of one entry (all its lines, ANSI stripped, lossy UTF-8).
+    pub fn text(&mut self, entry: usize) -> Result<String> {
+        let file = self.file;
+        let Some(&(start, len)) = file.entry_offsets.get(entry) else {
+            return Err(CoreError::InvalidArgument(format!(
+                "entry range {entry}..{} out of 0..{}",
+                entry + 1,
+                file.entry_offsets.len()
+            )));
+        };
+        let end = start + len as u64;
+        if let LogSource::Memory(bytes) = &file.source {
+            return Ok(render_text(entry_slice(bytes, 0, (start, len))));
+        }
+        let win_end = self.win_start + self.buf.len() as u64;
+        if self.buf.is_empty() || start < self.win_start || end > win_end {
+            if self.handle.is_none() {
+                let path = file.source.disk_path().expect("disk path");
+                self.handle = Some(File::open(path)?);
+            }
+            let f = self.handle.as_mut().expect("opened above");
+            f.seek(SeekFrom::Start(start))?;
+            self.buf.resize((len as usize).max(READER_WINDOW), 0);
+            let n = read_full(f, &mut self.buf)?;
+            self.buf.truncate(n);
+            self.win_start = start;
+        }
+        Ok(render_text(entry_slice(
+            &self.buf,
+            self.win_start,
+            (start, len),
+        )))
+    }
+}
+
 /// Texts of entries `start..end` with a single read; for paging callers.
 pub fn read_entry_texts(file: &IndexedLogFile, start: usize, end: usize) -> Result<Vec<String>> {
     let (s, span) = read_span(file, start, end)?;

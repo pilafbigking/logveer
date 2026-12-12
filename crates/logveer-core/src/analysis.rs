@@ -353,20 +353,33 @@ impl Analysis {
         }
         let t = Instant::now();
         let n_good = good.len();
-        let mut srcs = Vec::with_capacity(n_good + 1);
-        for input in good.into_iter().chain(std::iter::once(bad)) {
-            srcs.push(match input {
-                Input::Path(p) => {
-                    Input::Prepared(bundle::prepare_path_with_decoders(&p, &opts.decoders)?)
-                }
-                Input::Bytes { name, bytes } => Input::Shared {
-                    name,
-                    bytes: Arc::new(indexer::decompress(bytes)?),
-                },
-                shared @ Input::Shared { .. } => shared,
-                prep @ Input::Prepared(_) => prep,
-            });
-        }
+        // Decompress / spool every input at the same time: for large `.gz`
+        // or `.zip` files this is most of the wait before lines can be shown.
+        let decoders = &opts.decoders;
+        let srcs = std::thread::scope(|sc| {
+            let hs: Vec<_> = good
+                .into_iter()
+                .chain(std::iter::once(bad))
+                .map(|input| {
+                    sc.spawn(move || -> Result<Input> {
+                        Ok(match input {
+                            Input::Path(p) => {
+                                Input::Prepared(bundle::prepare_path_with_decoders(&p, decoders)?)
+                            }
+                            Input::Bytes { name, bytes } => Input::Shared {
+                                name,
+                                bytes: Arc::new(indexer::decompress(bytes)?),
+                            },
+                            shared @ Input::Shared { .. } => shared,
+                            prep @ Input::Prepared(_) => prep,
+                        })
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect::<Result<Vec<_>>>()
+        })?;
         let copy = |i: &Input| match i {
             Input::Path(p) => Input::Path(p.clone()),
             Input::Shared { name, bytes } => Input::Shared {
@@ -693,11 +706,12 @@ impl Analysis {
             .as_ref()
             .filter(|a| is_bad || a.good_file_idx == abs);
         let mut out = Vec::new();
+        let mut reader = indexer::EntryReader::new(f);
         let mut i = start_entry;
         while i < f.entry_templates.len() && out.len() < limit {
             let module = f.entry_modules.get(i);
             if module_filter.is_none_or(|m| module == Some(m)) {
-                let text = indexer::read_entry_text(f, i)?;
+                let text = reader.text(i)?;
                 out.push(RawLineItem {
                     entry_idx: i,
                     line_no: f.line_no(i),
@@ -761,11 +775,12 @@ pub fn guess_app(files: &[&IndexedLogFile]) -> Result<Option<String>> {
     let mut per_file: Vec<HashMap<String, (u32, u32)>> = Vec::with_capacity(files.len());
     for f in files {
         let mut m: HashMap<String, (u32, u32)> = HashMap::new();
+        let mut reader = indexer::EntryReader::new(f);
         for (i, module) in f.entry_modules.iter().enumerate() {
             if !module.is_some_and(|t| t.starts_with("Activity")) {
                 continue;
             }
-            let t = indexer::read_entry_text(f, i)?;
+            let t = reader.text(i)?;
             for c in start_proc_re().captures_iter(&t) {
                 m.entry(c[2].to_owned()).or_default().0 += 1;
             }
@@ -838,6 +853,9 @@ fn names_app(text: &str, app: &str) -> bool {
     })
 }
 
+/// Entries read per block when a pass streams over a whole file.
+const FILTER_BLOCK: usize = 1 << 16;
+
 fn index_filtered(
     full: IndexedLogFile,
     filter: &EntryFilter,
@@ -845,24 +863,41 @@ fn index_filtered(
     drain: &mut Drain,
 ) -> Result<(IndexedLogFile, FilterStat)> {
     let n = full.entry_offsets.len();
-    let texts = if n == 0 {
-        Vec::new()
-    } else {
-        indexer::read_entry_texts(&full, 0, n)?
-    };
+    // Pass 1, in blocks so memory stays bounded on multi-GB files: find the
+    // app's pids, and per entry its pid and whether it is kept regardless of
+    // pid (tag, or a system report naming the app).
+    let mut found = Vec::new();
+    let mut entry_pid: Vec<Option<u32>> = Vec::with_capacity(n);
+    let mut kept_anyway: Vec<bool> = Vec::with_capacity(n);
+    let mut s = 0;
+    while s < n {
+        let e = (s + FILTER_BLOCK).min(n);
+        for t in indexer::read_entry_texts(&full, s, e)? {
+            if !filter.apps.is_empty() {
+                for c in start_proc_re().captures_iter(&t) {
+                    if filter.apps.iter().any(|a| a == &c[2])
+                        && let Ok(p) = c[1].parse::<u32>()
+                    {
+                        found.push(p);
+                    }
+                }
+            }
+            let first = t.split('\n').next().unwrap_or("");
+            let first = first.trim_start_matches('\u{feff}');
+            let p = timestamp::parse_line_prefix(first);
+            entry_pid.push(p.pid);
+            kept_anyway.push(
+                p.module
+                    .as_deref()
+                    .is_some_and(|m| filter.tags.iter().any(|g| g == m))
+                    || (about_app(first, &p) && filter.apps.iter().any(|a| names_app(&t, a))),
+            );
+        }
+        s = e;
+    }
 
     let mut pids: Vec<u32> = filter.pids.clone();
     if !filter.apps.is_empty() {
-        let mut found = Vec::new();
-        for t in &texts {
-            for c in start_proc_re().captures_iter(t) {
-                if filter.apps.iter().any(|a| a == &c[2])
-                    && let Ok(p) = c[1].parse::<u32>()
-                {
-                    found.push(p);
-                }
-            }
-        }
         if found.is_empty() && filter.pids.is_empty() && filter.tags.is_empty() {
             return Err(CoreError::InvalidArgument(format!(
                 "{}: no `Start proc <pid>:{}` line found, so the app's pids are unknown. \
@@ -876,22 +911,18 @@ fn index_filtered(
     pids.sort_unstable();
     pids.dedup();
 
+    // Pass 2: read back only the kept entries.
     let mut bytes = Vec::new();
     let mut line_map = Vec::new();
     let mut kept = 0;
-    for (i, t) in texts.iter().enumerate() {
-        let first = t.split('\n').next().unwrap_or("");
-        let first = first.trim_start_matches('\u{feff}');
-        let p = timestamp::parse_line_prefix(first);
-        let keep = p.pid.is_some_and(|x| pids.binary_search(&x).is_ok())
-            || p.module
-                .as_deref()
-                .is_some_and(|m| filter.tags.iter().any(|g| g == m))
-            || (about_app(first, &p) && filter.apps.iter().any(|a| names_app(t, a)));
+    let mut reader = indexer::EntryReader::new(&full);
+    for i in 0..n {
+        let keep = entry_pid[i].is_some_and(|x| pids.binary_search(&x).is_ok()) || kept_anyway[i];
         if !keep {
             continue;
         }
         kept += 1;
+        let t = reader.text(i)?;
         let start = full.entry_raw_line_no[i];
         for (k, line) in (0u32..).zip(t.split('\n')) {
             bytes.extend_from_slice(line.as_bytes());
@@ -919,20 +950,20 @@ fn re_index_raw_entries(
     drain: &mut Drain,
 ) -> Result<IndexedLogFile> {
     let n = full.entry_offsets.len();
-    let texts = if n == 0 {
-        Vec::new()
-    } else {
-        indexer::read_entry_texts(full, 0, n)?
-    };
     let mut bytes = Vec::new();
     let mut line_map = Vec::new();
-    for (i, t) in texts.iter().enumerate() {
-        let start = full.entry_raw_line_no[i];
-        for (k, line) in (0u32..).zip(t.split('\n')) {
-            bytes.extend_from_slice(line.as_bytes());
-            bytes.push(b'\n');
-            line_map.push(start + k);
+    let mut s = 0;
+    while s < n {
+        let e = (s + FILTER_BLOCK).min(n);
+        for (i, t) in (s..).zip(indexer::read_entry_texts(full, s, e)?) {
+            let start = full.entry_raw_line_no[i];
+            for (k, line) in (0u32..).zip(t.split('\n')) {
+                bytes.extend_from_slice(line.as_bytes());
+                bytes.push(b'\n');
+                line_map.push(start + k);
+            }
         }
+        s = e;
     }
     let mut f = indexer::index_bytes(&full.meta.path, bytes, o, drain)?;
     for l in &mut f.entry_raw_line_no {
@@ -997,44 +1028,44 @@ fn index_3gpp_canonical(
     drain: &mut Drain,
 ) -> Result<(IndexedLogFile, FilterStat)> {
     let n = full.entry_offsets.len();
-    let texts = if n == 0 {
-        Vec::new()
-    } else {
-        indexer::read_entry_texts(full, 0, n)?
-    };
     let mut bytes = Vec::new();
     let mut line_map = Vec::new();
     let mut kept = 0usize;
-    for (i, t) in texts.iter().enumerate() {
-        let first = t
-            .split('\n')
-            .next()
-            .unwrap_or("")
-            .trim_start_matches('\u{feff}');
-        let (tag, body): (&str, std::borrow::Cow<'_, str>) =
-            if let Some(canon) = crate::modem::canonicalize_3gpp_entry(t) {
-                ("[3GPP] ", std::borrow::Cow::Owned(canon))
-            } else if looks_like_3gpp_raw_error(first) {
-                ("[RAW_ERR] ", std::borrow::Cow::Borrowed(first.trim()))
+    let mut s = 0;
+    while s < n {
+        let e = (s + FILTER_BLOCK).min(n);
+        for (i, t) in (s..).zip(indexer::read_entry_texts(full, s, e)?) {
+            let first = t
+                .split('\n')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('\u{feff}');
+            let (tag, body): (&str, std::borrow::Cow<'_, str>) =
+                if let Some(canon) = crate::modem::canonicalize_3gpp_entry(&t) {
+                    ("[3GPP] ", std::borrow::Cow::Owned(canon))
+                } else if looks_like_3gpp_raw_error(first) {
+                    ("[RAW_ERR] ", std::borrow::Cow::Borrowed(first.trim()))
+                } else {
+                    continue;
+                };
+            kept += 1;
+            let p = timestamp::parse_line_prefix(first);
+            if let Some(ts) = p.ts_ms {
+                let mut secs = ts.div_euclid(1000);
+                let ms = ts.rem_euclid(1000);
+                if secs < 1_000_000_000 {
+                    secs += 1_000_000_000;
+                }
+                let ts_str = format!("{secs}.{ms:03} {tag}");
+                bytes.extend_from_slice(ts_str.as_bytes());
             } else {
-                continue;
-            };
-        kept += 1;
-        let p = timestamp::parse_line_prefix(first);
-        if let Some(ts) = p.ts_ms {
-            let mut secs = ts.div_euclid(1000);
-            let ms = ts.rem_euclid(1000);
-            if secs < 1_000_000_000 {
-                secs += 1_000_000_000;
+                bytes.extend_from_slice(tag.as_bytes());
             }
-            let ts_str = format!("{secs}.{ms:03} {tag}");
-            bytes.extend_from_slice(ts_str.as_bytes());
-        } else {
-            bytes.extend_from_slice(tag.as_bytes());
+            bytes.extend_from_slice(body.as_bytes());
+            bytes.push(b'\n');
+            line_map.push(full.entry_raw_line_no[i]);
         }
-        bytes.extend_from_slice(body.as_bytes());
-        bytes.push(b'\n');
-        line_map.push(full.entry_raw_line_no[i]);
+        s = e;
     }
     let name = full.meta.path.clone();
     // Never merge consecutive canonical [3GPP] lines (e.g. untimestamped lines
