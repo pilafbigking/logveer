@@ -288,6 +288,8 @@ def main():
     ap.add_argument("--per-scenario", type=int, default=2, help="dual-phone pairs per scenario x pairing")
     ap.add_argument("--limit", type=int, default=0, help="first N cases only (pilot)")
     ap.add_argument("--groups", default="", help="comma list of groups to keep, e.g. missing/cross,comparable")
+    ap.add_argument("--keys", default="", help="file with one case key per line: run only these")
+    ap.add_argument("--round", default="", help="label stored in each row (e.g. skill version)")
     ap.add_argument("--bugreports", type=int, default=15)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--per-run-usd", type=float, default=1.5)
@@ -317,6 +319,9 @@ def main():
             for g in keep:  # one case per listed group, in that order
                 picked += [c for c in cases if c["group"] == g][:1]
             cases = picked
+        if a.keys:
+            want = {l.strip() for l in open(a.keys) if l.strip()}
+            cases = [c for c in cases if c["key"] in want]
         if a.limit:
             cases = cases[: a.limit]
         done = []
@@ -335,6 +340,8 @@ def main():
                 futs.append(ex.submit(run_arm, c, arm, base, a))
             for f in concurrent.futures.as_completed(futs):
                 r = f.result()
+                if a.round:
+                    r["round"] = a.round
                 rows.append(r)
                 spent += r.get("cost_usd") or 0
                 if sink:

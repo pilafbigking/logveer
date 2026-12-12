@@ -13,44 +13,50 @@ every later call returns in about a second and a few KB.
 <!-- agent -->
 ## How to use it
 
-On large logs (overview shows more than about 200,000 lines or 50 MB), work from the
-index, not from the raw files: do not `cat`, `grep`, `sort | uniq -c` or open them
-yourself; each pass costs minutes and floods your context. On smaller logs Logveer is a
-shortcut, not a replacement: reading and grepping them directly is fine and often needed.
+Call **`overview`** first (good_paths, bad_path): sizes, line counts, time spans, log kind,
+comparability, suggested app filter, top tags good vs bad. Then pick the mode by size.
 Line numbers in every reply are raw line numbers of the original files.
 
-1. **`overview`** (good_paths, bad_path): sizes, time spans, log kind, comparability,
-   suggested app filter, top tags good vs bad. If the logs are whole-device Android logs
-   and you know the app, pass `filter: {"apps": ["<package>"]}` to later calls (other
-   processes dropped, system reports about the app kept). Use the same filter on every
-   call: a new filter means a new index.
-2. **`get_clues`** (add `hint: {"description": "<problem report>"}` and `app` if known):
-   up to 5 regions of the bad log, best first, each with context and the matching part of
-   the good log. Crashes / ANRs / kills come first on Android.
+### Small logs (under about 200,000 lines and 50 MB)
+
+Reading these directly is cheap, and the raw files are the ground truth. Use Logveer to get
+pointed, then do your own analysis as you would without it:
+
+1. **`get_clues`** once (add `hint: {"description": "<problem report>"}` and `app` if known)
+   for the top candidate regions.
+2. Read and grep the raw files yourself (both logs), write small scripts if useful, and
+   compare the flow step by step. A fault may be in none of Logveer's views, e.g. two
+   adjacent single lines swapped, or one number that changed.
+3. Use `count` / `diff` only to cross-check a hypothesis.
+
+### Large logs (more than that)
+
+Work from the index, not from the raw files: do not `cat`, `grep`, `sort | uniq -c` or open
+them yourself; each pass costs minutes and floods your context.
+
+1. If the logs are whole-device Android logs and you know the app, pass
+   `filter: {"apps": ["<package>"]}` to later calls (other processes dropped, system reports
+   about the app kept). Use the same filter on every call: a new filter means a new index.
+2. **`get_clues`** (with `hint` and `app`): up to 5 regions of the bad log, best first, each
+   with context and the matching part of the good log. Crashes / ANRs / kills come first.
 3. **`diff`**: ranked differences, one line each: `#id` template, category (OnlyInBad,
    OnlyInGood = missing from bad, FreqSpike, FreqDrop, NumericDrift), counts good/bad,
-   first line. Page 1 also lists the first divergence, slower steps (timing between
-   consecutive steps) and order inversions. Use `offset` from `more: offset=N` to page.
-   A diff with a filter often shows silent faults (a missing step, a slow step, a changed
-   number) that are drowned in the whole-device diff.
-4. **`count`** (`query: "text|other text"` or `template_ids`): an instant grep over
-   message templates of both sides with per-file counts and first line numbers. Use it to
-   test a hypothesis: "is this step missing in bad?", "how often does this retry happen?".
-   Numbers and ids are `<*>` in templates, so search for the words.
+   first line. Page 1 also lists the first divergence, slower steps and order inversions.
+   Page with `offset` from `more: offset=N`. With an app filter it often shows silent faults
+   (a missing, slower, reordered or repeated step, a changed number) that are drowned in the
+   whole-device diff, so run it filtered too when the problem is about one app.
+4. **`count`** (`query: "text|other text"` or `template_ids`): an instant grep over message
+   templates of both sides with per-file counts and first line numbers, to test a
+   hypothesis ("is this step missing in bad?"). Numbers and ids are `<*>`: search for words.
 5. **`get_lines`** (`file: "bad"` or `"good:0"`, `start_line`, `end_line`): read only the
-   ranges you need, e.g. 20-40 lines around a difference, and the same flow in the good log
-   (`find_similar_segments` finds it when line numbers differ).
+   ranges you need, and the same flow in the good log (`find_similar_segments` finds it).
 
-Before answering:
-- If the problem is about one app and the logs are whole-device, also run `diff` (and
-  `get_clues`) with `filter: {"apps": ["<package>"]}`: silent faults (a missing, slower,
-  reordered or repeated step, a changed number) usually only show there.
-- Check your candidate: read it with `get_lines` and the same flow in the good log. A
-  crash or error that the good log has too is not the answer; look for what differs.
+### Before answering (both modes)
 
-Errors present in the good log too are noise; what matters is what is new, missing,
-more or less frequent, reordered, slower or numerically different in the bad log.
-If a fault is a missing line, point at the bad-log range where it should have appeared.
+Read your candidate and the same flow in the good log. Errors present in the good log too
+are noise; what matters is what is new, missing, more or less frequent, reordered, slower
+or numerically different in the bad log. If a fault is a missing line, point at the
+bad-log range where it should have appeared.
 <!-- /agent -->
 
 ## Install
