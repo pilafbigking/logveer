@@ -12,7 +12,7 @@ out=dist/logveer-$ver-macos-universal
 rm -rf "$out" "$out.zip" && mkdir -p "$out"
 lipo -create -output "$out/logveer" \
   target/aarch64-apple-darwin/release/logveer target/x86_64-apple-darwin/release/logveer
-cp docs/QUICKSTART.md "$out/"
+cp docs/QUICKSTART.md LICENSE NOTICE "$out/"
 (cd dist && zip -qr "$(basename "$out").zip" "$(basename "$out")")
 lipo -info "$out/logveer"
 shasum -a 256 "$out.zip"

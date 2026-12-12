@@ -11,6 +11,6 @@ if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
 Copy-Item "$target\x86_64-pc-windows-msvc\release\logveer.exe" $out
-Copy-Item docs\QUICKSTART.md $out
+Copy-Item docs\QUICKSTART.md, LICENSE, NOTICE $out
 Compress-Archive -Path $out -DestinationPath "$out.zip" -Force
 (Get-FileHash "$out.zip" -Algorithm SHA256).Hash.ToLower() + "  $out.zip"

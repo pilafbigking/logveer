@@ -3,7 +3,12 @@ name = "logveer-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Compare a failing log with good runs and hand an AI agent a few line-numbered clues: CLI and MCP server for cheaper, faster triage of large logs"
+readme = "../../README.en.md"
+keywords = ["log", "diff", "mcp", "logcat", "triage"]
+categories = ["command-line-utilities", "development-tools::debugging"]
 
 [[bin]]
 name = "logveer"

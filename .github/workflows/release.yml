@@ -1,0 +1,113 @@
+# Build the `logveer` CLI for every platform and attach the archives to a draft
+# GitHub release when a version tag (v0.1.0, ...) is pushed. The tag must match the
+# version in Cargo.toml. Run it by hand (workflow_dispatch) to build without releasing.
+#
+# Assets (the names scripts/install.sh and packaging/homebrew expect):
+#   logveer-<ver>-macos-universal.zip
+#   logveer-<ver>-linux-x86_64.tar.gz      (static, musl)
+#   logveer-<ver>-linux-aarch64.tar.gz     (static, musl)
+#   logveer-<ver>-windows-x64.zip
+#   SHA256SUMS
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Tag matches Cargo version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          ver=$(cargo pkgid -p logveer-cli | sed 's/.*[#@]//')
+          test "v$ver" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != Cargo version $ver"; exit 1; }
+      - run: cargo fmt --all --check
+      # The frozen desktop crate (src-tauri) needs webkit; checks cover the CLI and core.
+      - run: cargo clippy -p logveer-core -p logveer-cli --all-targets -- -D warnings
+      - run: cargo test -p logveer-core -p logveer-cli
+
+  macos:
+    needs: check
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: scripts/dist.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+
+  linux:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      - run: pip install cargo-zigbuild
+      - run: scripts/dist_linux.sh x86_64 aarch64
+        env:
+          LOGVEER_LINUX_BUILDER: zigbuild
+      - name: Smoke test (x86_64)
+        run: |
+          d=$(ls -d dist/logveer-*-linux-x86_64 | head -1)
+          "$d/logveer" version
+          "$d/logveer" sample --out /tmp/lv --size-mb 2
+          "$d/logveer" diff --good /tmp/lv/good0.log --good /tmp/lv/good1.log --bad /tmp/lv/bad.log --top 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: powershell -File scripts\dist.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  release:
+    needs: [macos, linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: sha256sum logveer-* | tee SHA256SUMS
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" assets/* \
+            --repo "$GITHUB_REPOSITORY" --draft --title "Logveer $GITHUB_REF_NAME" \
+            --notes "Install: see docs/QUICKSTART.md. Verify downloads with SHA256SUMS."

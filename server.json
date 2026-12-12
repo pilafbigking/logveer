@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.pilafbigking/logveer",
+  "title": "Logveer",
+  "description": "Diff a failing log against good runs; returns a few line-numbered, redacted clues so agents triage large logs cheaper and faster.",
+  "repository": {
+    "url": "https://github.com/pilafbigking/logveer",
+    "source": "github"
+  },
+  "version": "0.0.1",
+  "_comment": "DRAFT, not submitted. No registry package type fits a raw binary download yet; users install with scripts/install.sh or cargo and run `logveer mcp` over stdio. Before submitting: set the release version, make the repository public, and check the schema URL and fields against the current registry docs."
+}
