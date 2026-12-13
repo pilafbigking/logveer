@@ -1,0 +1,52 @@
+# Run scripts/smoke_test.sh on the assets of a (draft) release, on each platform's own
+# machine: CLI views, shared index, MCP over stdio and the MCPB bundle's server.
+name: smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag whose assets to test (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: write # drafts are only visible with write access
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            asset: linux-aarch64.tar.gz
+          - os: windows-latest
+            asset: windows-x64.zip
+          - os: macos-latest
+            asset: macos-universal.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=${{ inputs.tag }}; ver=${ver#v}
+          gh release download "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" -D assets \
+            -p "logveer-$ver-${{ matrix.asset }}" -p "logveer-mcp-$ver.mcpb" -p SHA256SUMS
+          cd assets
+          if command -v sha256sum >/dev/null; then sha256sum -c --ignore-missing SHA256SUMS; else shasum -a 256 -c --ignore-missing SHA256SUMS; fi
+          case "${{ matrix.asset }}" in
+            *.zip) unzip -q logveer-*-${{ matrix.asset }} ;;
+            *) tar -xzf logveer-*-${{ matrix.asset }} ;;
+          esac
+      - name: Smoke test
+        run: |
+          bin=$(find "$PWD/assets" -name logveer -type f -o -name logveer.exe -type f | head -1)
+          chmod +x "$bin" || true
+          scripts/smoke_test.sh "$bin" "$(ls "$PWD"/assets/logveer-mcp-*.mcpb)"
