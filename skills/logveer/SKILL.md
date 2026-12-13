@@ -38,9 +38,12 @@ the raw files: do not `cat`, `grep`, `sort | uniq -c` or open them yourself; eac
 costs minutes and floods your context. The first call indexes the logs (about 10-20 s per
 GB on SSD, longer on slow disks); later calls take about a second.
 
-1. If the logs are whole-device Android logs and you know the app, pass
-   `filter: {"apps": ["<package>"]}` to later calls (other processes dropped, system reports
-   about the app kept). Use the same filter on every call: a new filter means a new index.
+1. If `overview` prints a `suggested app:` line, use that app by default, even when the
+   problem report does not name it (a report about "the app" usually means the one started
+   in every run): pass `filter: {"apps": ["<package>"]}` to every later call and the same
+   package as `app` to `get_clues`. Other processes are dropped, system reports about the
+   app kept. Use the same filter on every call: a new filter means a new index. Drop the
+   filter only if the report is clearly about another process or the system as a whole.
 2. **`get_clues`** (with `hint` and `app`): up to 5 regions of the bad log, best first, each
    with context and the matching part of the good log. Crashes / ANRs / kills come first.
 3. **`diff`**: more ranked differences, one line each: `#id` template, category (OnlyInBad,
