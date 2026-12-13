@@ -33,6 +33,7 @@
   - 已有：发布流程 `.github/workflows/release.yml`（含 MCPB 包 `scripts/build_mcpb.sh`）、`scripts/install.sh`、Homebrew 配方模板、`server.json`（mcpb 包）、`docs/QUICKSTART.md`、`README.en.md`；
   - 2026-12-12 手动试跑发布流程（不发布）通过：四个平台的包和 MCPB 包都能构建，Linux x86_64 冒烟测试通过。
   - 2026-12-14 打了 `v0.1.0` 标签，生成草稿 Release，未公开。macOS 二进制已用 Developer ID 签名并公证（`scripts/sign_macos.sh`）；签名后的 macOS 包、MCPB 包和 SHA256SUMS 已替换进草稿。命令行二进制无法装订公证票据，Gatekeeper 联网核验。`server.json` 已填入真实的 SHA-256。未跑 `brew audit`。
+  - 2026-12-14 用 `scripts/smoke_test.sh`（GitHub 工作流 `smoke.yml`）在真机上验证了草稿 Release 的发布文件：Linux x86_64、Linux aarch64、Windows x64、macOS（Apple 芯片；Intel 经 Rosetta 在本机验证）都通过。验证内容包括命令行各功能、多次调用共用后台索引（Windows 上没有后台进程）、MCP 对话（含进度通知），以及按 MCPB 包里写的方式启动服务端。尚未在 Claude Desktop 里实际安装 MCPB 包。
 - 仓库目前私有，**公开前要由产品负责人确认**。
 
 ## 下一步
