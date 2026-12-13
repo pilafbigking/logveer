@@ -170,7 +170,7 @@ fn tools() -> Value {
     diff_logs["hint"] = hint;
     diff_logs["domain"] = diff["domain"].clone();
     let req = json!(["good_paths", "bad_path"]);
-    json!({"tools": [
+    let mut list = json!([
         {
             "name": "overview",
             "description": "Start here unless the logs are small (each at most 200,000 lines and 50 MB; then call get_clues and read the files yourself): sizes, time spans and kind of each log, comparability, suggested app filter and domain, top tags good vs bad, and the first page of ranked differences; its size line says whether to read the raw files yourself (small) or work from these tools (large). Indexes the files once (about 10-20 s per GB on SSD, longer on slow disks; progress is reported); later calls on the same files take about a second.",
@@ -206,7 +206,18 @@ fn tools() -> Value {
             "description": "Older JSON form of diff (top N items with text samples). Prefer diff.",
             "inputSchema": {"type": "object", "properties": diff_logs, "required": req}
         }
-    ]})
+    ]);
+    // Every tool only reads local files: say so, so clients (Codex, Claude, ...)
+    // need not ask the user before each call.
+    for t in list.as_array_mut().into_iter().flatten() {
+        t["annotations"] = json!({
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+        });
+    }
+    json!({ "tools": list })
 }
 
 impl Server {

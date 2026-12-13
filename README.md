@@ -4,7 +4,7 @@
 
 实测（`bench/README.md`“真实大模型 A/B”）：大模型助手配上 Logveer，找到故障的比例与不配时相当（不显著），300 MB–2 GB 日志上费用少约 40%、耗时约减半。它不是用来找到大模型找不到的问题。
 
-开源，[Apache-2.0](LICENSE)，没有文件大小、数量或功能限制。English: [README.en.md](README.en.md)；安装与接入 Claude Code / Cursor 见 [docs/QUICKSTART.md](docs/QUICKSTART.md)，贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。产品规格见 [SPEC.md](SPEC.md)，开发约定见 [AGENTS.md](AGENTS.md)。
+开源，[Apache-2.0](LICENSE)，没有文件大小、数量或功能限制。English: [README.en.md](README.en.md)；安装与接入 Claude Code / Cursor / Codex 见 [docs/QUICKSTART.md](docs/QUICKSTART.md)，贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。产品规格见 [SPEC.md](SPEC.md)，开发约定见 [AGENTS.md](AGENTS.md)。
 
 ## 安装
 

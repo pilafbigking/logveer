@@ -35,7 +35,7 @@ macOS, Linux and Windows). For best results also give the agent
 [`skills/logveer/SKILL.md`](skills/logveer/SKILL.md).
 
 Cursor: add `{"mcpServers": {"logveer": {"command": "logveer", "args": ["mcp"]}}}` to
-`~/.cursor/mcp.json`. Then ask, e.g. "the nightly job failed in `bad.log`, `ok.log` is
+`~/.cursor/mcp.json`. Codex: `codex mcp add logveer -- logveer mcp`. Then ask, e.g. "the nightly job failed in `bad.log`, `ok.log` is
 last night's green run; use logveer to find what changed".
 
 Or on the command line:

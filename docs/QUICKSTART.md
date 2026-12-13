@@ -73,6 +73,19 @@ Or commit a `.mcp.json` at the root of a project so everyone on the team gets it
 **Cursor**: the same JSON in `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json`
 (one project).
 
+**Codex** (OpenAI): `codex mcp add logveer -- logveer mcp`, then in `~/.codex/config.toml`
+raise the call timeout so the first indexing of multi-GB logs is not cut off:
+
+```toml
+[mcp_servers.logveer]
+command = "logveer"
+args = ["mcp"]
+tool_timeout_sec = 1800
+```
+
+For the skill, copy `skills/logveer/SKILL.md` to `~/.codex/skills/logveer/SKILL.md`.
+All Logveer tools are marked read-only, so `codex exec` runs them without asking.
+
 If `logveer` is not on the PATH the agent sees, use the absolute path
 (e.g. `/home/you/.local/bin/logveer`).
 

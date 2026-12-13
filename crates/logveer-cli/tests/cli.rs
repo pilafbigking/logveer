@@ -292,6 +292,11 @@ fn mcp_end_to_end() {
             "diff_logs"
         ]
     );
+    // All tools are read-only, so clients need not ask before each call.
+    for t in tools["result"]["tools"].as_array().unwrap() {
+        assert_eq!(t["annotations"]["readOnlyHint"], true, "{}", t["name"]);
+        assert_eq!(t["annotations"]["destructiveHint"], false, "{}", t["name"]);
+    }
 
     let base = json!({"good_paths": [p(&d, "good0.log"), p(&d, "good1.log")], "bad_path": p(&d, "bad.log")});
     let (err, text) = m.tool("diff_logs", base.clone());
