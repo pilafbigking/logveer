@@ -32,14 +32,14 @@
 - 分发：
   - 已有：发布流程 `.github/workflows/release.yml`（含 MCPB 包 `scripts/build_mcpb.sh`）、`scripts/install.sh`、Homebrew 配方模板、`server.json`（mcpb 包）、`docs/QUICKSTART.md`、`README.en.md`；
   - 2026-12-12 手动试跑发布流程（不发布）通过：四个平台的包和 MCPB 包都能构建，Linux x86_64 冒烟测试通过。
-  - 尚未打 `v*` 标签正式发布；macOS 二进制未签名、未公证；未跑 `brew audit`。
+  - 2026-12-14 打了 `v0.1.0` 标签，生成草稿 Release，未公开。macOS 二进制已用 Developer ID 签名并公证（`scripts/sign_macos.sh`）；签名后的 macOS 包、MCPB 包和 SHA256SUMS 已替换进草稿。命令行二进制无法装订公证票据，Gatekeeper 联网核验。`server.json` 已填入真实的 SHA-256。未跑 `brew audit`。
 - 仓库目前私有，**公开前要由产品负责人确认**。
 
 ## 下一步
 
 - 难题集（跨机型静默故障）：让 skill 默认采用建议的 App 筛选后，结果没有变化（6/12）。即使筛选了，`get_clues` 也只在 2/12 对上直接盖住故障，短板在引擎的跨机型降噪。要不要做，取决于真实用户是否常拿两台不同的手机来比。
 - App 筛选已按进程寿命划分 pid（`pid_windows`）。如果遇到 `Start proc` 远早于 App 日志的真实日志，再放宽窗口。
-- 分发：macOS 二进制签名与公证；打 `v*` 标签正式发布；仓库公开后提交 MCP 目录。
+- 分发：由产品负责人确认后公开仓库并发布草稿 Release，再提交 MCP 目录（`mcp-publisher`）、Homebrew 等。
 - 发布后用 4–6 周看真实使用。
 
 ## 规矩

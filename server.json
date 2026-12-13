@@ -7,17 +7,17 @@
     "url": "https://github.com/pilafbigking/logveer",
     "source": "github"
   },
-  "version": "0.0.1",
+  "version": "0.1.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/pilafbigking/logveer/releases/download/v0.0.1/logveer-mcp-0.0.1.mcpb",
-      "version": "0.0.1",
-      "fileSha256": "<sha256 of the released .mcpb>",
+      "identifier": "https://github.com/pilafbigking/logveer/releases/download/v0.1.0/logveer-mcp-0.1.0.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "69f25f108539525eabb711c592dc2abeb265212a4ef6cdbe0116816f13dfa40d",
       "transport": {
         "type": "stdio"
       }
     }
   ],
-  "_comment": "Not submitted yet. At release: set version and packages[0].identifier / version / fileSha256 to the released logveer-mcp-<ver>.mcpb (SHA256SUMS of the release), make the repository public, then `mcp-publisher login github` and `mcp-publisher publish`. Check fields against the current registry docs first."
+  "_comment": "Not submitted yet. Filled for the v0.1.0 draft release (signed, notarized .mcpb). To publish: publish the draft release, make the repository public, then `mcp-publisher login github` and `mcp-publisher publish` (check fields against the current registry docs; drop this _comment if the schema rejects it)."
 }
