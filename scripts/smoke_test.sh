@@ -87,7 +87,7 @@ print("\n".join([c["command"]] + c.get("args", [])).replace("${__dirname}", d))
 EOF
 )
   argv=()
-  while IFS= read -r a; do argv+=("$a"); done <<< "$cmd"
+  while IFS= read -r a; do argv+=("${a%$'\r'}"); done <<< "$cmd" # Windows Python prints CRLF
   mcp_check "mcpb-$plat" "${argv[@]}"
 fi
 
