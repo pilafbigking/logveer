@@ -83,12 +83,17 @@ import json, os, sys
 d, plat = sys.argv[1], sys.argv[2]
 c = json.load(open(os.path.join(d, "manifest.json")))["server"]["mcp_config"]
 c = {**c, **c.get("platform_overrides", {}).get(plat, {})}
-print("\n".join([c["command"]] + c.get("args", [])).replace("${__dirname}", d))
+sys.stdout.buffer.write("\n".join([c["command"]] + c.get("args", [])).replace("${__dirname}", d).encode())
 EOF
 )
   argv=()
   while IFS= read -r a; do argv+=("${a%$'\r'}"); done <<< "$cmd" # Windows Python prints CRLF
+  before=$fails
   mcp_check "mcpb-$plat" "${argv[@]}"
+  if [ "$fails" -ne "$before" ]; then
+    printf 'bundle command:'; printf ' %q' "${argv[@]}"; echo
+    ls -la "$work/bundle/server"
+  fi
 fi
 
 echo "failures: $fails"
