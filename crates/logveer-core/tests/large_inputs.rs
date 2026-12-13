@@ -72,11 +72,16 @@ fn entry_reader_matches_read_entry_text_in_any_order() {
     }
 }
 
-/// A whole-device log of `n` lines: the app (pid `app`) logs every 50th
-/// line, noise otherwise; the app's `Start proc` line comes last, after
-/// several 64 Ki-entry blocks, so its pid is only known at the end.
+/// A whole-device log: the app's `Start proc` line, then `n` lines where the
+/// app (pid `app`) logs every 50th line, noise otherwise, over several
+/// 64 Ki-entry blocks.
 fn device_log(n: u64, app: u32, fail_at: Option<u64>) -> String {
-    let mut s = String::new();
+    let mut s = logcat(
+        0,
+        1000,
+        "ActivityManager",
+        &format!("Start proc {app}:com.example.app/u0a1 for activity"),
+    );
     for i in 0..n {
         if i % 50 == 0 {
             s.push_str(&logcat(i, app, "AppNet", &format!("step {} sent", i / 50)));
@@ -97,12 +102,6 @@ fn device_log(n: u64, app: u32, fail_at: Option<u64>) -> String {
             ));
         }
     }
-    s.push_str(&logcat(
-        n,
-        1000,
-        "ActivityManager",
-        &format!("Start proc {app}:com.example.app/u0a1 for activity"),
-    ));
     s
 }
 
@@ -137,13 +136,13 @@ fn app_filter_streams_across_blocks_with_original_line_numbers() {
         .find(|i| i.template.pattern.contains("ERR_CONNECTION_RESET"))
         .expect("fault found");
     let e = it.template.first_bad_entry.unwrap();
-    // Line 150,001 is step 3000; the failure line follows it.
-    assert_eq!(a.bad().entry_raw_line_no[e], 150_002);
+    // Line 150,002 is step 3000; the failure line follows it.
+    assert_eq!(a.bad().entry_raw_line_no[e], 150_003);
     let page = a.lines_page(FileRef::Bad, e, 1, None).unwrap();
     assert!(page[0].text.contains("ERR_CONNECTION_RESET"));
     // An app line from the first block keeps its own line number too.
-    let page = a.lines_page(FileRef::Bad, 1, 1, None).unwrap();
-    assert_eq!(page[0].line_no, 51);
+    let page = a.lines_page(FileRef::Bad, 2, 1, None).unwrap();
+    assert_eq!(page[0].line_no, 52);
     assert!(page[0].text.contains("step 1 sent"));
 }
 

@@ -79,6 +79,7 @@ Start with `clues`; its line numbers are bad.log line numbers. If good.zip / bad
 reports the same line numbers as bad.log."""
 LV_SKILL = os.path.join(ROOT, "skills", "logveer", "SKILL.md")
 MID = os.path.join(ROOT, "bench", "results", "mid-ab-labels-2026-12-12.json")
+HARD = os.path.join(ROOT, "bench", "results", "hard-ab-labels-2026-12-13.json")
 
 
 def lv_mcp_tool(d):
@@ -157,7 +158,8 @@ def large_cases(labels=None):
     for p in d["pairs"]:
         out.append({"key": p["key"], "good": os.path.join(d["root"], p["good"]["path"]),
                     "bad": os.path.join(d["root"], p["bad"]["path"]), "truth": p["fault_lines"],
-                    "desc": SYMPTOM[p["scenario"]] + PKG_NOTE, "set": "large", "group": p["group"],
+                    "desc": SYMPTOM[p["scenario"]] + (PKG_NOTE if p.get("pkg", True) else ""),
+                    "set": "large", "group": p["group"] + ("" if p.get("pkg", True) else "/nopkg"),
                     "link": True})
     return out
 
@@ -314,6 +316,8 @@ def main():
             cases += large_cases()
         if "mid" in a.sets.split(","):
             cases += large_cases(MID)
+        if "hard" in a.sets.split(","):
+            cases += large_cases(HARD)
         if "issues" in a.sets.split(","):
             cases += issue_cases()
         cases = [c for c in cases if c["truth"]]

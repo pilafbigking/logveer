@@ -52,11 +52,11 @@ logveer/
 | `logveer redact` / `logveer export` / `logveer sample` | | 本地脱敏、导出报告、生成示例日志 |
 | `logveer call <tool> <json>` | | 从命令行直接调用某个 MCP 工具 |
 
-通用参数：`--app NAME|auto` / `--pid` / `--tag`（MCP 用 `filter`）只看某个 App、进程或 tag，筛选后的行号仍是原文件的行号。
+通用参数：`--app NAME|auto` / `--pid` / `--tag`（MCP 用 `filter`）只看某个 App、进程或 tag，筛选后的行号仍是原文件的行号。`--app` 按每次 `Start proc` 到进程结束的时间窗取 pid，长日志里被别的进程复用的同号 pid 不算。
 
 ## 下一步
 
-- 小日志上，MCP 版仍比命令行版少约 1 例（3 轮 27/33 对 10/11）。
+- 大日志难题集（跨机、干扰、半数不写包名）7/12；问题描述不写包名时只找到 1/6，下一步让大模型默认采用 `overview` 建议的 App 筛选。
 - 分发：
   - 打 `v*` 标签正式发布（试跑已通过）；macOS 二进制签名与公证；
   - 验证 Linux 包与 Homebrew；

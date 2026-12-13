@@ -266,3 +266,65 @@ fn auto_app_prefers_foreground_and_needs_every_file() {
     let u = Analysis::open(g, b, &AnalysisOptions::default()).unwrap();
     assert_eq!(u.suggest_app().unwrap(), None);
 }
+
+/// In a long log a pid is reused: lines with the app's pid before its
+/// `Start proc` (an earlier process) or after it died (a later one) are not
+/// the app's, while lines up to 2 s before the start are (forked first).
+#[test]
+fn app_filter_keeps_only_the_apps_own_run_of_a_reused_pid() {
+    let at = |sec: u32, pid: u32, tag: &str, msg: &str| {
+        format!(
+            "12-05 10:{:02}:{:02}.000  {pid:5}  {pid:5} I {tag}: {msg}\n",
+            sec / 60,
+            sec % 60
+        )
+    };
+    let log = |fail: bool| {
+        let mut s = String::new();
+        s += &at(0, 4242, "OtherProc", "earlier owner of the pid says hello");
+        s += &at(30, 4242, "AppNet", "app forked, logs before Start proc");
+        s += &at(
+            31,
+            1000,
+            "ActivityManager",
+            "Start proc 4242:com.example.app/u0a1 for activity",
+        );
+        s += &at(32, 4242, "AppNet", "step one");
+        if fail {
+            s += &at(33, 4242, "AppNet", "load failed: ERR_TIMED_OUT");
+        }
+        s += &at(
+            34,
+            1000,
+            "ActivityManager",
+            "Process com.example.app (pid 4242) has died: fg TOP",
+        );
+        s += &at(40, 4242, "LaterProc", "later owner of the pid says hello");
+        s.into_bytes()
+    };
+    let opts = AnalysisOptions {
+        filter: EntryFilter {
+            apps: vec!["com.example.app".into()],
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let a = Analysis::open(
+        vec![Input::Bytes {
+            name: "good".into(),
+            bytes: log(false),
+        }],
+        Input::Bytes {
+            name: "bad".into(),
+            bytes: log(true),
+        },
+        &opts,
+    )
+    .unwrap();
+    // forked line, Start proc, step one, failure, has died
+    assert_eq!(a.filter_stats()[1].kept_entries, 5);
+    let s = a.diff(&DiffConfig::default());
+    let pats: Vec<_> = s.items.iter().map(|i| &i.template.pattern).collect();
+    assert!(pats.iter().any(|p| p.contains("ERR_TIMED_OUT")), "{pats:?}");
+    assert!(!pats.iter().any(|p| p.contains("owner")), "{pats:?}");
+}

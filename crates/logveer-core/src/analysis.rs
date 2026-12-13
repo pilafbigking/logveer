@@ -757,6 +757,55 @@ fn start_proc_re() -> &'static regex::Regex {
     RE.get_or_init(|| regex::Regex::new(r"Start proc (\d+):([^\s/:]+)").expect("valid regex"))
 }
 
+/// A system line saying that process `pid` is gone (so the pid may be reused).
+fn proc_end_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r"\(pid (\d+)\) has died|Killing (\d+):|am_proc_died\s*: \[\d+,(\d+),|am_kill\s*: \[\d+,(\d+),|Process (\d+) was reaped",
+        )
+        .expect("valid regex")
+    })
+}
+
+/// App lines can come a little before ActivityManager logs `Start proc` (the
+/// process is forked first), so a pid's window opens this long before it.
+const START_SLACK_MS: i64 = 2_000;
+
+/// For each app start `(entry, pid)`, the entries `[from, to)` that belong to
+/// that run of the process: from just before the start until the process is
+/// reported gone or its pid is started again (by this or another app).
+/// Lines with the same pid outside these windows belong to other processes
+/// that happened to get the same pid in a long log.
+fn pid_windows(
+    starts: &[(usize, u32)],
+    ends: &[(usize, u32)],
+    ts: &crate::models::Timestamps,
+    n: usize,
+) -> std::collections::HashMap<u32, Vec<(usize, usize)>> {
+    let mut out: std::collections::HashMap<u32, Vec<(usize, usize)>> = Default::default();
+    for &(i, pid) in starts {
+        let mut from = i;
+        if let Some(t0) = ts.get(i) {
+            let floor = i.saturating_sub(20_000);
+            while from > floor {
+                match ts.get(from - 1) {
+                    Some(t) if t < t0 - START_SLACK_MS => break,
+                    _ => from -= 1,
+                }
+            }
+        }
+        let to = ends
+            .iter()
+            .filter(|&&(j, p)| p == pid && j > i)
+            .map(|&(j, _)| j)
+            .min()
+            .unwrap_or(n);
+        out.entry(pid).or_default().push((from, to));
+    }
+    out
+}
+
 /// Index `input` keeping only the entries `filter` selects: a first pass
 /// splits the file into entries (any format, compressed or not), the kept
 /// entries are indexed again from memory through the shared `drain`, and
@@ -878,18 +927,28 @@ fn index_filtered(
     // app's pids, and per entry its pid and whether it is kept regardless of
     // pid (tag, or a system report naming the app).
     let mut found = Vec::new();
+    let mut starts: Vec<(usize, u32)> = Vec::new();
+    let mut ends: Vec<(usize, u32)> = Vec::new();
     let mut entry_pid: Vec<Option<u32>> = Vec::with_capacity(n);
     let mut kept_anyway: Vec<bool> = Vec::with_capacity(n);
     let mut s = 0;
     while s < n {
         let e = (s + FILTER_BLOCK).min(n);
-        for t in indexer::read_entry_texts(&full, s, e)? {
+        for (i, t) in (s..).zip(indexer::read_entry_texts(&full, s, e)?) {
             if !filter.apps.is_empty() {
                 for c in start_proc_re().captures_iter(&t) {
-                    if filter.apps.iter().any(|a| a == &c[2])
-                        && let Ok(p) = c[1].parse::<u32>()
-                    {
+                    let Ok(p) = c[1].parse::<u32>() else { continue };
+                    if filter.apps.iter().any(|a| a == &c[2]) {
                         found.push(p);
+                        starts.push((i, p));
+                    }
+                    ends.push((i, p)); // a new start reuses the pid
+                }
+                for c in proc_end_re().captures_iter(&t) {
+                    if let Some(p) = c.iter().skip(1).flatten().next()
+                        && let Ok(p) = p.as_str().parse::<u32>()
+                    {
+                        ends.push((i, p));
                     }
                 }
             }
@@ -908,17 +967,23 @@ fn index_filtered(
     }
 
     let mut pids: Vec<u32> = filter.pids.clone();
-    if !filter.apps.is_empty() {
-        if found.is_empty() && filter.pids.is_empty() && filter.tags.is_empty() {
-            return Err(CoreError::InvalidArgument(format!(
-                "{}: no `Start proc <pid>:{}` line found, so the app's pids are unknown. \
-                 Record from before the app starts (force-stop it first), or pass pids / tags",
-                full.meta.path,
-                filter.apps.join(",")
-            )));
-        }
-        pids.extend(found);
+    let windows = pid_windows(&starts, &ends, &full.entry_timestamps, n);
+    if !filter.apps.is_empty()
+        && found.is_empty()
+        && filter.pids.is_empty()
+        && filter.tags.is_empty()
+    {
+        return Err(CoreError::InvalidArgument(format!(
+            "{}: no `Start proc <pid>:{}` line found, so the app's pids are unknown. \
+             Record from before the app starts (force-stop it first), or pass pids / tags",
+            full.meta.path,
+            filter.apps.join(",")
+        )));
     }
+    let mut user_pids = pids.clone();
+    user_pids.sort_unstable();
+    user_pids.dedup();
+    pids.extend(found);
     pids.sort_unstable();
     pids.dedup();
 
@@ -928,7 +993,12 @@ fn index_filtered(
     let mut kept = 0;
     let mut reader = indexer::EntryReader::new(&full);
     for i in 0..n {
-        let keep = entry_pid[i].is_some_and(|x| pids.binary_search(&x).is_ok()) || kept_anyway[i];
+        let keep = entry_pid[i].is_some_and(|x| {
+            user_pids.binary_search(&x).is_ok()
+                || windows
+                    .get(&x)
+                    .is_some_and(|w| w.iter().any(|&(a, b)| a <= i && i < b))
+        }) || kept_anyway[i];
         if !keep {
             continue;
         }

@@ -13,28 +13,30 @@ every later call returns in about a second and a few KB.
 <!-- agent -->
 ## How to use it
 
-Call **`overview`** first (good_paths, bad_path). It shows sizes, line counts, time spans,
-log kind, comparability, the suggested app filter, top tags, and page 1 of the ranked
-differences, and its `size:` line says which mode to use. Line numbers in every reply are
-raw line numbers of the original files.
+First decide the mode. If you have a shell, check the sizes yourself (`ls -l`, `wc -l`):
+**small** means every file is at most 200,000 lines and 50 MB, anything bigger is **large**.
+Without a shell, call **`overview`** (good_paths, bad_path): its `size:` line says which.
+Line numbers in every reply are raw line numbers of the original files.
 
-### Small logs (`size: small`: every file at most 200,000 lines and 50 MB)
+### Small logs
 
 Reading these directly is cheap, and the raw files are the ground truth. Logveer points;
-you do the analysis:
+you do the analysis. Skip `overview`:
 
-1. Optionally **`get_clues`** once (with `hint: {"description": "<problem report>"}` and
-   `app` if known) for context around the top regions.
-2. Read and grep both raw files yourself, write small scripts if useful, and compare the
-   flow step by step. A fault may be in none of Logveer's views, e.g. two adjacent single
-   lines swapped, or one number that changed.
+1. Call **`get_clues`** once, with `hint: {"description": "<problem report>"}` and `app`
+   if known: a few regions of the bad log where it departs from the good one, with context.
+2. Read and grep both raw files yourself around those regions and beyond, write small
+   scripts if useful, and compare the flow step by step. A fault may be in none of
+   Logveer's views, e.g. two adjacent single lines swapped, or one number that changed.
 3. Use `count` / `diff` only to cross-check a hypothesis.
 
-### Large logs (`size: large`)
+### Large logs
 
-Work from the index, not from the raw files: do not `cat`, `grep`, `sort | uniq -c` or open
-them yourself; each pass costs minutes and floods your context. The first call indexes the
-logs (about 10-20 s per GB on SSD, longer on slow disks); later calls take about a second.
+Call **`overview`** first: sizes, time spans, log kind, comparability, the suggested app
+filter, top tags and page 1 of the ranked differences. Then work from the index, not from
+the raw files: do not `cat`, `grep`, `sort | uniq -c` or open them yourself; each pass
+costs minutes and floods your context. The first call indexes the logs (about 10-20 s per
+GB on SSD, longer on slow disks); later calls take about a second.
 
 1. If the logs are whole-device Android logs and you know the app, pass
    `filter: {"apps": ["<package>"]}` to later calls (other processes dropped, system reports

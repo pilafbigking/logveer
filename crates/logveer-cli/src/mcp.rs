@@ -173,7 +173,7 @@ fn tools() -> Value {
     json!({"tools": [
         {
             "name": "overview",
-            "description": "Start here: sizes, time spans and kind of each log, comparability, suggested app filter and domain, top tags good vs bad, and the first page of ranked differences; its size line says whether to read the raw files yourself (small) or work from these tools (large). Indexes the files once (about 10-20 s per GB on SSD, longer on slow disks; progress is reported); later calls on the same files take about a second.",
+            "description": "Start here unless the logs are small (each at most 200,000 lines and 50 MB; then call get_clues and read the files yourself): sizes, time spans and kind of each log, comparability, suggested app filter and domain, top tags good vs bad, and the first page of ranked differences; its size line says whether to read the raw files yourself (small) or work from these tools (large). Indexes the files once (about 10-20 s per GB on SSD, longer on slow disks; progress is reported); later calls on the same files take about a second.",
             "inputSchema": {"type": "object", "properties": overview, "required": req}
         },
         {
