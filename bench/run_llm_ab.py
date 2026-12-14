@@ -15,7 +15,9 @@ tolerance as `run_region_eval.py`. Tokens, cost, turns and wall time are recorde
 
 Cases: the dual-phone golden set, app-only input (`dualphone_app`; silent faults and
 crash controls) and the hand-labelled issue pairs. Problem descriptions are what a
-tester would report (symptom, not the fault line).
+tester would report (symptom, not the fault line). `--sets realci` reads real Kubernetes CI
+pairs built by `make_realci_pairs.py` from `--realci-labels` / `LOGVEER_REALCI_LABELS`
+(kept outside the repo: third-party data).
 
   python3 -I bench/run_llm_ab.py --limit 2 --arms agent,agent_lv,pack --out x.json   # pilot
   python3 -I bench/run_llm_ab.py --budget-usd 60 --out bench/results/llm-ab-<date>.json
@@ -164,6 +166,16 @@ def large_cases(labels=None):
     return out
 
 
+def realci_cases(labels):
+    """Real CI pairs from `make_realci_pairs.py`: labels live outside the repo (third-party data)."""
+    if not labels or not os.path.exists(labels):
+        sys.exit("--sets realci needs --realci-labels or LOGVEER_REALCI_LABELS (path to labels.json)")
+    d = json.load(open(labels))
+    return [{"key": p["key"], "good": os.path.join(d["root"], p["good"]["path"]),
+             "bad": os.path.join(d["root"], p["bad"]["path"]), "truth": p["fault_lines"], "desc": p["desc"],
+             "set": "realci", "group": p["group"], "link": True} for p in d["pairs"]]
+
+
 def issue_desc(case):
     try:
         meta = json.load(open(os.path.join(case["dir"], "issue.json"), encoding="utf-8"))
@@ -299,6 +311,8 @@ def main():
     ap.add_argument("--budget-usd", type=float, default=0, help="stop starting runs past this total")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--realci-labels", default=os.environ.get("LOGVEER_REALCI_LABELS", ""),
+                    help="labels.json from make_realci_pairs.py (for --sets realci)")
     ap.add_argument("--out")
     ap.add_argument("--resume", help="jsonl of finished rows: skipped here, appended as runs finish")
     a = ap.parse_args()
@@ -318,6 +332,8 @@ def main():
             cases += large_cases(MID)
         if "hard" in a.sets.split(","):
             cases += large_cases(HARD)
+        if "realci" in a.sets.split(","):
+            cases += realci_cases(a.realci_labels)
         if "issues" in a.sets.split(","):
             cases += issue_cases()
         cases = [c for c in cases if c["truth"]]
