@@ -31,7 +31,7 @@
 
 use crate::bugreport;
 use crate::domain::{self, Domain, Platform};
-use crate::drain::{Drain, SlotStats};
+use crate::drain::{Drain, PreparedBatch, SlotStats};
 use crate::hint::{self, ProblemHint};
 use crate::indexer;
 use crate::models::{
@@ -778,6 +778,44 @@ fn analyze(
         it.severity_score *= f;
     }
     items.sort_by(by_score);
+    // A drifting number points at the first line, which may be long before
+    // the values changed: point at where they left the baseline range instead.
+    for it in items.iter_mut().take(LEVEL_PASS_ITEMS) {
+        if it.category != DiffCategory::NumericDrift {
+            continue;
+        }
+        let t = it.template.template_id;
+        let Some(d) = it
+            .template
+            .numeric_drifts
+            .iter()
+            .max_by(|a, b| a.drift_ratio.abs().total_cmp(&b.drift_ratio.abs()))
+        else {
+            continue;
+        };
+        let mut g = SlotStats::default();
+        for side in &goods {
+            if let Some(st) = drain.numeric_stats(t, side.file_idx).get(d.slot_index) {
+                g.merge(st);
+            }
+        }
+        if g.count == 0 {
+            continue;
+        }
+        if let Some(e) = drift_onset(bad_file, bad_range, t, d.slot_index, (g.min, g.max), drain)
+            && it.template.first_bad_entry != Some(e)
+        {
+            it.template.first_bad_entry = Some(e);
+            let v = &mut it.template.sample_bad_entries;
+            if !v.contains(&e) {
+                if v.len() >= cfg.max_samples.max(1) {
+                    v.pop();
+                }
+                v.push(e);
+                v.sort_unstable();
+            }
+        }
+    }
 
     let mut timing = timing_anomalies(&goods, &bad, bad_file, drain, cfg, &muted);
     let mut order = order_anomalies(&goods, &bad, drain, &muted);
@@ -814,6 +852,76 @@ fn analyze(
         order,
         hint_focus,
     }
+}
+
+/// Sampled reads when locating where a numeric drift starts (each reads one
+/// entry from disk), before the exact entry is found between two samples.
+const ONSET_SAMPLES: usize = 2000;
+/// Values after a candidate onset that are checked: most must be out of range too.
+const ONSET_RUN: usize = 8;
+
+/// First entry of template `t` in `range` from which the number in slot `slot`
+/// stays outside the baseline range `(lo, hi)` (most of the next few values
+/// are outside too). None when it never does, or only in the first entry.
+fn drift_onset(
+    f: &IndexedLogFile,
+    (s, e): EntryRange,
+    t: u32,
+    slot: usize,
+    (lo, hi): (f64, f64),
+    drain: &Drain,
+) -> Option<usize> {
+    let pos: Vec<usize> = match f.template_index.get(&t) {
+        Some(p) if !f.meta.low_memory => {
+            let a = p.partition_point(|&x| (x as usize) < s);
+            let b = p.partition_point(|&x| (x as usize) < e);
+            p[a..b].iter().map(|&x| x as usize).collect()
+        }
+        _ => (s..e.min(f.entry_templates.len()))
+            .filter(|&i| f.entry_templates[i] == t)
+            .collect(),
+    };
+    if pos.len() < 2 {
+        return None;
+    }
+    let mut batch = PreparedBatch::default();
+    let mut out = |entry: usize| -> Option<bool> {
+        let msg = indexer::read_entry_message(f, entry).ok()?;
+        batch.clear();
+        batch.push(drain.config.depth, &msg);
+        let v = batch
+            .numbers(0)
+            .iter()
+            .find(|&&(p, _)| p as usize == slot)?
+            .1;
+        Some(v < lo || v > hi)
+    };
+    // Index into `idx` of the first value that is out of range and followed
+    // by mostly out-of-range values.
+    let first_sustained = |flags: &[Option<bool>]| -> Option<usize> {
+        (0..flags.len()).find(|&i| {
+            if flags[i] != Some(true) {
+                return false;
+            }
+            let next: Vec<bool> = flags[i + 1..]
+                .iter()
+                .flatten()
+                .take(ONSET_RUN)
+                .copied()
+                .collect();
+            next.iter().filter(|&&x| x).count() * 2 >= next.len()
+        })
+    };
+    let stride = pos.len().div_ceil(ONSET_SAMPLES).max(1);
+    let sampled: Vec<usize> = (0..pos.len()).step_by(stride).collect();
+    let flags: Vec<Option<bool>> = sampled.iter().map(|&k| out(pos[k])).collect();
+    let k = sampled[first_sustained(&flags)?];
+    // Exact occurrence between the previous sample and this one.
+    let from = k.saturating_sub(stride - 1);
+    let to = (k + ONSET_RUN + 1).min(pos.len());
+    let dense: Vec<Option<bool>> = (from..to).map(|j| out(pos[j])).collect();
+    let j = from + first_sustained(&dense).unwrap_or(k - from);
+    (j > 0).then_some(pos[j])
 }
 
 /// Entry index of the `k`-th (0-based) occurrence of `t` inside `range`.
@@ -2119,6 +2227,34 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn numeric_drift_points_at_where_the_values_change() {
+        let mut d = drain();
+        let mk = |drop_at: usize| -> Vec<(Option<i64>, Option<String>, String)> {
+            (0..200)
+                .map(|i| {
+                    let rssi = if i >= drop_at { 85 } else { 40 } + (i as i64 % 5);
+                    (
+                        Some(i as i64 * 10),
+                        Some("wifi".into()),
+                        format!("scan rssi=-{rssi} ch 6"),
+                    )
+                })
+                .collect()
+        };
+        let g = file(&mut d, 0, &mk(usize::MAX));
+        let b = file(&mut d, 1, &mk(120));
+        let s = diff(&[g], &b, &d, &DiffConfig::default());
+        let it = s
+            .items
+            .iter()
+            .find(|it| it.category == DiffCategory::NumericDrift)
+            .expect("drift item");
+        // Not the first line (0): the first one with the low signal.
+        assert_eq!(it.template.first_bad_entry, Some(120));
+        assert!(it.template.sample_bad_entries.contains(&120));
     }
 
     #[test]

@@ -375,6 +375,14 @@ impl PreparedBatch {
         self.msgs.is_empty()
     }
 
+    /// Numbers in variable positions of message `i`, as (token position,
+    /// value): the values [`Drain::numeric_stats`] aggregates.
+    pub fn numbers(&self, i: usize) -> &[(u32, f64)] {
+        self.msgs
+            .get(i)
+            .map_or(&[], |m| &self.nums[m.nums.0..m.nums.1])
+    }
+
     /// Prepare one message for a Drain with tree depth `depth`.
     pub fn push(&mut self, depth: usize, message: &str) {
         let canon = canonicalize_message(message);
