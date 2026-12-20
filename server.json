@@ -13,11 +13,11 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/pilafbigking/logveer/releases/download/v0.1.1/logveer-mcp-0.1.1.mcpb",
       "version": "0.1.1",
-      "fileSha256": "",
+      "fileSha256": "8a6f067551ff2ea74f94993eaf1028fc8d396aed2bd9e945e374233cef52fd0e",
       "transport": {
         "type": "stdio"
       }
     }
   ],
-  "_comment": "Not submitted yet. Pending v0.1.1 draft release (signed, notarized .mcpb) — fill fileSha256 after building and signing. To publish: publish the draft release, make the repository public, then `mcp-publisher login github` and `mcp-publisher publish` (check fields against the current registry docs; drop this _comment if the schema rejects it)."
+  "_comment": "Not submitted yet. Filled for the v0.1.1 draft release (signed, notarized .mcpb). To publish: publish the draft release, make the repository public, then `mcp-publisher login github` and `mcp-publisher publish` (check fields against the current registry docs; drop this _comment if the schema rejects it)."
 }
