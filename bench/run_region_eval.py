@@ -83,7 +83,7 @@ BIN = os.path.join(ROOT, "target", "release", "logveer")
 DATA = os.path.join(os.path.dirname(ROOT), "logfork-data")
 if not os.path.isdir(DATA):  # worktree: .claude/worktrees/<name>
     DATA = os.path.normpath(os.path.join(ROOT, "..", "..", "..", "..", "logfork-data"))
-ISSUE_ROOT = "/Volumes/Expansion/log/issue-benchmarks"
+ISSUE_ROOT = os.environ.get("LOGVEER_ISSUE_ROOT") or os.path.join(os.environ.get("LOGVEER_DATA_ROOT", ""), "issue-benchmarks")
 # Labels built on third-party logs are kept outside the public repository:
 # LOGVEER_INTERNAL_RESULTS points at the folder that holds them.
 INTERNAL = os.environ.get("LOGVEER_INTERNAL_RESULTS") or os.path.join(BENCH, "results")

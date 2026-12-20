@@ -12,7 +12,7 @@ capped at 2 s). Good and bad get independent background draws, as two real long 
 Writes <out>/<key>/{good,bad}.log and bench/results/large-ab-labels-<date>.json (paths,
 sizes, fault line numbers; no log text).
 
-  python3 -I bench/make_large_pairs.py --out /Volumes/Expansion/log/ab-large
+  python3 -I bench/make_large_pairs.py --out "$LOGVEER_DATA_ROOT/ab-large"
 
 Harder set (`--hard`): only cross-phone pairs (good from one phone, bad from the other),
 and `--decoys` runs of background that hold another app's death or a low-memory kill go

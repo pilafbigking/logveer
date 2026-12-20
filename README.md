@@ -2,7 +2,7 @@
 
 给大模型助手用的大日志对比工具（命令行 + MCP）：对比"失败那次"和"正常几次"的日志，把差异压缩成少量带行号的线索，让 Claude Code / Cursor 等排查几百 MB 到 GB 级日志时更便宜、更快。
 
-实测（`bench/README.md`“真实大模型 A/B”）：大模型助手配上 Logveer，找到故障的比例与不配时相当（不显著），300 MB–2 GB 日志上费用少约 40%、耗时约减半。它不是用来找到大模型找不到的问题。
+实测（`bench/README.md`“真实大模型 A/B”）：大模型助手配上 Logveer，找到故障的比例与不配时相当（不显著），在 300 MB–2 GB 半合成大日志上费用少约 40%、耗时约减半（MCP 版第 4 轮达到 10/10，每找到一个约 0.17 美元）；在 12 对 64–155 MB 的真实 Kubernetes CI 日志上与不用 Logveer 没有可测出的差别（同为 9/12，每找到一个约 0.26 对 0.27 美元，中位耗时 43 对 40 s）。它不是用来找到大模型找不到的问题。
 
 开源，[Apache-2.0](LICENSE)，没有文件大小、数量或功能限制。English: [README.en.md](README.en.md)；安装与接入 Claude Code / Cursor / Codex 见 [docs/QUICKSTART.md](docs/QUICKSTART.md)，贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。产品规格见 [SPEC.md](SPEC.md)，开发约定见 [AGENTS.md](AGENTS.md)。
 

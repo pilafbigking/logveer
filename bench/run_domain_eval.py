@@ -39,7 +39,10 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "target", "release", "logveer")
-CLEAN_INDEX = "/Volumes/Expansion/log/issue-benchmarks/clean_benchmark_index.jsonl"
+DATA_ROOT = os.environ.get("LOGVEER_DATA_ROOT", "")
+CLEAN_INDEX = os.environ.get("LOGVEER_CLEAN_INDEX") or (
+    os.path.join(DATA_ROOT, "issue-benchmarks", "clean_benchmark_index.jsonl") if DATA_ROOT else ""
+)
 TMP_ROOT = "/tmp/lv_domain_eval"
 
 # Benchmark topic -> product domain (the 10 domains offered to users).
@@ -249,13 +252,16 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--bin", default=BIN, help="logveer binary to test")
+    ap.add_argument("--index", default=CLEAN_INDEX, help="clean_benchmark_index.jsonl (or set LOGVEER_CLEAN_INDEX / LOGVEER_DATA_ROOT)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     BIN = a.bin
+    if not a.index or not os.path.exists(a.index):
+        sys.exit(f"missing index file: {a.index!r} (pass --index or set LOGVEER_CLEAN_INDEX / LOGVEER_DATA_ROOT)")
     modes = [m for m in a.modes.split(",") if m]
     want = {d for d in a.domains.split(",") if d}
 
-    rows = [json.loads(l) for l in open(CLEAN_INDEX, encoding="utf-8")]
+    rows = [json.loads(l) for l in open(a.index, encoding="utf-8")]
     by_dom = collections.defaultdict(list)
     for r in rows:
         pdom = DOMAIN_MAP.get(r["domain"], "general")

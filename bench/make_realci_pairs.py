@@ -16,8 +16,8 @@ is generated from the test name and a symptom class, never the error text itself
 Steps (all output goes under --root, which must be outside the repository: the logs and
 labels are third-party derived):
 
-  python3 -I bench/make_realci_pairs.py scan  --root /Volumes/Expansion/log/real-ci --builds 150
-  python3 -I bench/make_realci_pairs.py build --root /Volumes/Expansion/log/real-ci --pairs 15
+  python3 -I bench/make_realci_pairs.py scan  --root "$LOGVEER_DATA_ROOT/real-ci" --builds 150
+  python3 -I bench/make_realci_pairs.py build --root "$LOGVEER_DATA_ROOT/real-ci" --pairs 15
   # -> <root>/pairs/<key>/{good,bad}.log and <root>/labels.json (read by
   #    `run_llm_ab.py --sets realci --realci-labels <root>/labels.json`)
 

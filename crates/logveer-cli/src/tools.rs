@@ -300,7 +300,7 @@ pub fn diff_page(
     }
     let end = (offset + limit).min(total);
     o.force(&format!(
-        "differences {}-{} of {} (rank id category score good/bad first_line: pattern; good = total over good files):",
+        "differences {}-{} of {} (rank id category score good/bad line: pattern; good = total over good files):",
         (offset + 1).min(total),
         end,
         total

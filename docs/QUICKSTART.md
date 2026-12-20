@@ -10,6 +10,8 @@ What it does and does not do, measured (details in [`bench/README.md`](../bench/
 - On 10 pairs of 300 MB – 2 GB logs, an agent (Claude Sonnet) **with** Logveer found the
   fault as often as without it (8/10 both), at **39% lower cost** (USD 2.12 vs 3.46 in
   total) and **about half the time** (median 275 s vs 557 s).
+- On 12 pairs of real Kubernetes CI logs (64–155 MB), using Logveer showed no measurable
+  benefit over not using it (9/12 found both, USD 0.26 vs 0.27 per hit, median 43 s vs 40 s).
 - On 63 smaller real cases the agent found 55/63 with Logveer and 50/63 without; that gap
   is **not statistically significant** (p ≈ 0.18).
 - So: Logveer makes triage of big logs cheaper and faster. It does not find problems the

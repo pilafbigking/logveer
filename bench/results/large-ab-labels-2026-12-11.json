@@ -1,6 +1,6 @@
 {
  "description": "Semi-synthetic: every line is a real line from the two test phones, but the volume is not.\nEach pair embeds one dual-phone recording (whole-device logcat around one run of the test\napp, `dualphone` set) at a random point inside background logcat. The background is cut\nfrom the other dual-phone recordings and the bugreports' SYSTEM/EVENT logs of the same\nphone, in runs of 2,000 consecutive lines, test-app lines removed, shuffled and repeated\nuntil the target size, and retimed so timestamps stay monotonic (original gaps kept,\ncapped at 2 s). Good and bad get independent background draws, as two real long runs would.",
- "root": "/Volumes/Expansion/log/ab-large",
+ "root": "$LOGVEER_DATA_ROOT/ab-large",
  "pairs": [
   {
    "key": "degrade/mtk2-qcom2@300MB",

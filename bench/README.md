@@ -468,7 +468,7 @@ python3 -I bench/run_skill_proxy.py --datasets dualphone --logveer bench/results
 
 ### 补测：300 MB – 2 GB 大日志（2026-12-12）
 
-`bench/make_large_pairs.py` 造 10 对大日志（300 MB ×3、600 MB ×3、1 GB ×2、2 GB ×2，220 万–1,680 万行），`run_llm_ab.py --sets large`。半合成：每一行都是两台测试手机的真实 logcat，但体量是拼出来的——背景取自同一台手机的其他录制与 bugreport 系统日志，按 2,000 行一段重排、重复、重定时间戳；中间（30–90% 处）原样埋入一段含静默故障的双机整机录制。好/坏两边背景独立抽取。标注 `bench/results/large-ab-labels-2026-12-11.json`（只有路径、大小、故障行号），数据在仓库外 `/Volumes/Expansion/log/ab-large`。
+`bench/make_large_pairs.py` 造 10 对大日志（300 MB ×3、600 MB ×3、1 GB ×2、2 GB ×2，220 万–1,680 万行），`run_llm_ab.py --sets large`。半合成：每一行都是两台测试手机的真实 logcat，但体量是拼出来的——背景取自同一台手机的其他录制与 bugreport 系统日志，按 2,000 行一段重排、重复、重定时间戳；中间（30–90% 处）原样埋入一段含静默故障的双机整机录制。好/坏两边背景独立抽取。标注 `bench/results/large-ab-labels-2026-12-11.json`（只有路径、大小、故障行号），数据放在仓库外（通过 `LOGVEER_DATA_ROOT` 指定根目录）。
 
 | 10 对大日志 | 大模型助手 | 助手 + Logveer | 只给线索包 |
 | :--- | :--- | :--- | :--- |

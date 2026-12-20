@@ -156,10 +156,11 @@ LARGE = os.path.join(R.BENCH, "results", "large-ab-labels-2026-12-11.json")
 def large_cases(labels=None):
     """Pairs from `make_large_pairs.py` (default: the 300 MB - 2 GB set): plain logcat."""
     d = json.load(open(labels or LARGE))
+    root = os.path.expandvars(d["root"])
     out = []
     for p in d["pairs"]:
-        out.append({"key": p["key"], "good": os.path.join(d["root"], p["good"]["path"]),
-                    "bad": os.path.join(d["root"], p["bad"]["path"]), "truth": p["fault_lines"],
+        out.append({"key": p["key"], "good": os.path.join(root, p["good"]["path"]),
+                    "bad": os.path.join(root, p["bad"]["path"]), "truth": p["fault_lines"],
                     "desc": SYMPTOM[p["scenario"]] + (PKG_NOTE if p.get("pkg", True) else ""),
                     "set": "large", "group": p["group"] + ("" if p.get("pkg", True) else "/nopkg"),
                     "link": True})
@@ -171,8 +172,9 @@ def realci_cases(labels):
     if not labels or not os.path.exists(labels):
         sys.exit("--sets realci needs --realci-labels or LOGVEER_REALCI_LABELS (path to labels.json)")
     d = json.load(open(labels))
-    return [{"key": p["key"], "good": os.path.join(d["root"], p["good"]["path"]),
-             "bad": os.path.join(d["root"], p["bad"]["path"]), "truth": p["fault_lines"], "desc": p["desc"],
+    root = os.path.expandvars(d["root"])
+    return [{"key": p["key"], "good": os.path.join(root, p["good"]["path"]),
+             "bad": os.path.join(root, p["bad"]["path"]), "truth": p["fault_lines"], "desc": p["desc"],
              "set": "realci", "group": p["group"], "link": True} for p in d["pairs"]]
 
 

@@ -16,7 +16,7 @@ FILES = ['bench/results/human-labels-large-dev-2026-12-10.json',
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('binary')
-    ap.add_argument('--root', default='/Volumes/Expansion/log/issue-benchmarks')
+    ap.add_argument('--root', default=os.environ.get('LOGVEER_ISSUE_ROOT') or os.path.join(os.environ.get('LOGVEER_DATA_ROOT', ''), 'issue-benchmarks'))
     ap.add_argument('--labels', nargs='*', default=FILES)
     ap.add_argument('--out', help='write per-case first acceptable rank as JSON')
     a = ap.parse_args()

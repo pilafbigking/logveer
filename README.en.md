@@ -6,10 +6,13 @@ coding agents (Claude Code, Cursor, …): instead of `grep`-ing and reading hund
 megabytes, the agent asks Logveer where the bad run diverges and reads only those lines.
 
 - **Measured effect** ([`bench/README.md`](bench/README.md), "真实大模型 A/B"): on 10 pairs
-  of 300 MB – 2 GB logs, Claude Sonnet with Logveer found the fault as often as without
-  it (8/10 both), at 39% lower cost and about half the time. On 63 smaller real cases:
-  55/63 with vs 50/63 without, not statistically significant. Logveer makes large-log
-  triage cheaper and faster; it does not find what the model could not.
+  of 300 MB – 2 GB semi-synthetic logs, Claude Sonnet with Logveer found the fault as often
+  as without it (8/10 both with CLI at 39% lower cost and about half the time; 10/10 with
+  MCP v4 at USD 0.17/hit vs 8/10 at USD 0.43/hit without). On 63 smaller real cases: 55/63
+  with vs 50/63 without, not statistically significant. On 12 pairs of real Kubernetes CI
+  logs (64–155 MB), there was no measurable benefit over not using Logveer (9/12 both,
+  USD 0.26 vs 0.27/hit, median 43 s vs 40 s). Logveer makes large-log triage cheaper and
+  faster when grep is slow or insufficient; it does not find what the model could not.
 - **Local and redacted**: nothing leaves your machine unless your agent sends it; what the
   tools return is redacted by default.
 - **Inputs**: plain text, `.gz`, `.zip`, `.tar.*`, directories, Android logcat and

@@ -10,14 +10,14 @@ Usage:
 
 Data stays outside the repository:
   plain  pairs from bench/results/large-ab-labels-2026-12-11.json
-         (root /Volumes/Expansion/log/ab-large)
-  gz     the same pairs gzipped under /Volumes/Expansion/log/ab-large-gz/<dir>/
+         (root $LOGVEER_DATA_ROOT/ab-large)
+  gz     the same pairs gzipped under $LOGVEER_DATA_ROOT/ab-large-gz/<dir>/
          {good,bad}.log.gz, where present (make them with `gzip -c`)
   app    the plain pairs with `diff --app dev.logveer.probe` (the test app
          in the recordings): the per-app filter path
   zip    bugreport .zip pairs: the dual-phone set (../logfork-data beside the
          main checkout; each run against the same phone's healthy run) and the
-         public bugreports in /Volumes/Expansion/log/android-bugreports (each
+         public bugreports in $LOGVEER_DATA_ROOT/android-bugreports (each
          against the next one, a different device)
 
 Per run it records wall seconds and peak memory footprint from
@@ -45,8 +45,9 @@ import sys
 
 BENCH = os.path.dirname(os.path.abspath(__file__))
 LABELS = os.path.join(BENCH, "results", "large-ab-labels-2026-12-11.json")
-GZ_ROOT = "/Volumes/Expansion/log/ab-large-gz"
-BR_DIR = "/Volumes/Expansion/log/android-bugreports"
+DATA_ROOT = os.environ.get("LOGVEER_DATA_ROOT", "")
+GZ_ROOT = os.environ.get("LOGVEER_GZ_ROOT") or (os.path.join(DATA_ROOT, "ab-large-gz") if DATA_ROOT else "")
+BR_DIR = os.environ.get("LOGVEER_BR_DIR") or (os.path.join(DATA_ROOT, "android-bugreports") if DATA_ROOT else "")
 
 
 def repo_root():
@@ -142,7 +143,7 @@ def run_pair(bin_, good, bad, faults, do_warm, repeat=1, extra=()):
 
 def plain_cases(only, root=None):
     lab = json.load(open(LABELS))
-    root = root or lab["root"]
+    root = root or os.path.expandvars(lab["root"])
     for p in lab["pairs"]:
         if only and only not in p["good"]["path"]:
             continue
@@ -150,7 +151,7 @@ def plain_cases(only, root=None):
         yield p, g, b
 
 
-def bugreport_pairs():
+def bugreport_pairs(br_dir=BR_DIR):
     """(good, bad) pairs: dual-phone runs against the same phone's healthy run;
     the public bugreports each against the next one (different devices)."""
     out = []
@@ -159,8 +160,9 @@ def bugreport_pairs():
         for bad in sorted(glob.glob(os.path.join(vendor, "*", "bugreport.zip"))):
             if bad != same and os.path.exists(same):
                 out.append((same, bad))
-    brs = sorted(glob.glob(os.path.join(BR_DIR, "*.zip")))
-    out += [(brs[(i + 1) % len(brs)], b) for i, b in enumerate(brs)]
+    if br_dir and os.path.isdir(br_dir):
+        brs = sorted(glob.glob(os.path.join(br_dir, "*.zip")))
+        out += [(brs[(i + 1) % len(brs)], b) for i, b in enumerate(brs)]
     return [(os.path.normpath(g), os.path.normpath(b)) for g, b in out]
 
 
@@ -174,6 +176,7 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--root", help="plain pairs root (default: the labels' root)")
     ap.add_argument("--gz-root", default=GZ_ROOT)
+    ap.add_argument("--br-dir", default=BR_DIR)
     a = ap.parse_args()
     sets = a.sets.split(",")
     rows = []
@@ -197,14 +200,14 @@ def main():
         if "app" in sets and have:
             r = run_pair(a.bin, good, bad, faults, not a.no_warm, a.repeat, ("--app", "dev.logveer.probe"))
             emit({"set": "app", "key": p["key"], "size_mb": p["size_mb"], **r})
-        if "gz" in sets:
+        if "gz" in sets and a.gz_root:
             d = os.path.join(a.gz_root, os.path.basename(os.path.dirname(good)))
             g, b = os.path.join(d, "good.log.gz"), os.path.join(d, "bad.log.gz")
             if os.path.exists(g) and os.path.exists(b):
                 r = run_pair(a.bin, g, b, faults, not a.no_warm, a.repeat)
                 emit({"set": "gz", "key": p["key"], "size_mb": p["size_mb"], **r})
     if "zip" in sets:
-        for good, bad in bugreport_pairs():
+        for good, bad in bugreport_pairs(a.br_dir):
             if a.only and a.only not in bad:
                 continue
             r = run_pair(a.bin, good, bad, None, not a.no_warm, a.repeat)

@@ -20,8 +20,11 @@ import re
 import tarfile
 import zipfile
 
-CLEAN_INDEX = "/Volumes/Expansion/log/issue-benchmarks/clean_benchmark_index.jsonl"
-LOCAL = "/Volumes/Expansion/log/android-bugreports"
+DATA_ROOT = os.environ.get("LOGVEER_DATA_ROOT", "")
+CLEAN_INDEX = os.environ.get("LOGVEER_CLEAN_INDEX") or (
+    os.path.join(DATA_ROOT, "issue-benchmarks", "clean_benchmark_index.jsonl") if DATA_ROOT else ""
+)
+LOCAL = os.environ.get("LOGVEER_BR_DIR") or (os.path.join(DATA_ROOT, "android-bugreports") if DATA_ROOT else "")
 NAME = re.compile(r"bugreport|dumpstate|logcat|getprop|dmesg|kmsg|build\.prop|cpuinfo", re.I)
 MAX_BYTES = 64 << 20
 PROPS = re.compile(rb"\[(ro\.board\.platform|ro\.hardware|ro\.soc\.manufacturer|ro\.soc\.model|ro\.product\.board|ro\.hardware\.chipname)\]: \[([^\]\n]{1,40})\]"
@@ -91,14 +94,19 @@ def scan_file(path):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--index", default=CLEAN_INDEX, help="clean_benchmark_index.jsonl (or set LOGVEER_CLEAN_INDEX / LOGVEER_DATA_ROOT)")
+    ap.add_argument("--local", default=LOCAL, help="local android bugreports dir (or set LOGVEER_BR_DIR / LOGVEER_DATA_ROOT)")
     ap.add_argument("--out")
     a = ap.parse_args()
+    if not a.index or not os.path.exists(a.index):
+        raise SystemExit(f"missing index file: {a.index!r} (pass --index or set LOGVEER_CLEAN_INDEX / LOGVEER_DATA_ROOT)")
     jobs = []
-    for f in sorted(os.listdir(LOCAL)):
-        p = os.path.join(LOCAL, f)
-        if os.path.isfile(p):
-            jobs.append(("local", f, p))
-    for line in open(CLEAN_INDEX, encoding="utf-8"):
+    if a.local and os.path.isdir(a.local):
+        for f in sorted(os.listdir(a.local)):
+            p = os.path.join(a.local, f)
+            if os.path.isfile(p):
+                jobs.append(("local", f, p))
+    for line in open(a.index, encoding="utf-8"):
         r = json.loads(line)
         if r["domain"] not in ("mobile_android", "modem_4g5g", "comparative_global"):
             continue
