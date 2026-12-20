@@ -1,97 +1,182 @@
-# Logveer
+<div align="center">
 
-给大模型助手用的大日志对比工具（命令行 + MCP）：对比"失败那次"和"正常几次"的日志，把差异压缩成少量带行号的线索，让 Claude Code / Cursor 等排查几百 MB 到 GB 级日志时更便宜、更快。
+<img src="docs/assets/banner.svg" alt="Logveer — Semantic log diff CLI and MCP server for AI agents" width="100%"/>
 
-实测（`bench/README.md`“真实大模型 A/B”）：大模型助手配上 Logveer，找到故障的比例与不配时相当（不显著），在 300 MB–2 GB 半合成大日志上费用少约 40%、耗时约减半（MCP 版第 4 轮达到 10/10，每找到一个约 0.17 美元）；在 12 对 64–155 MB 的真实 Kubernetes CI 日志上与不用 Logveer 没有可测出的差别（同为 9/12，每找到一个约 0.26 对 0.27 美元，中位耗时 43 对 40 s）。它不是用来找到大模型找不到的问题。
+<p>
+  <a href="https://github.com/pilafbigking/logveer/releases"><img src="https://img.shields.io/github/v/release/pilafbigking/logveer?style=flat-square&color=f97316" alt="Release"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License"/></a>
+  <a href="https://github.com/pilafbigking/homebrew-tap"><img src="https://img.shields.io/badge/homebrew-pilafbigking%2Ftap-fbbf24?style=flat-square" alt="Homebrew"/></a>
+  <a href="https://registry.modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP_Registry-io.github.pilafbigking%2Flogveer-10b981?style=flat-square" alt="MCP Registry"/></a>
+  <a href="https://github.com/pilafbigking/logveer/actions/workflows/smoke.yml"><img src="https://github.com/pilafbigking/logveer/actions/workflows/smoke.yml/badge.svg" alt="Smoke"/></a>
+</p>
 
-开源，[Apache-2.0](LICENSE)，没有文件大小、数量或功能限制。English: [README.en.md](README.en.md)；安装与接入 Claude Code / Cursor / Codex 见 [docs/QUICKSTART.md](docs/QUICKSTART.md)，贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。产品规格见 [SPEC.md](SPEC.md)，开发约定见 [AGENTS.md](AGENTS.md)。
+<p>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 安装
+<p>
+  <a href="#install">Install</a> ·
+  <a href="#use-with-ai-agents-mcp">MCP Setup</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#cli-usage">CLI Usage</a> ·
+  <a href="docs/QUICKSTART.md">Quick Start</a>
+</p>
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/pilafbigking/logveer/main/scripts/install.sh | sh   # macOS / Linux，校验 SHA-256
-cargo install --path crates/logveer-cli                                                          # 从源码
+</div>
+
+Logveer compares the log of a failing run against one or more passing runs—offline, in Rust—and turns hundreds of megabytes or gigabytes into small, line-numbered, redacted clues for AI agents (`Claude Code`, `Claude Desktop`, `Cursor`, `Codex`) and engineers.
+
+<p align="center">
+  <img src="docs/assets/terminal-demo.svg" alt="Logveer semantic diff terminal demo" width="100%"/>
+</p>
+
+---
+
+## Why Logveer? (and When Not to Use It)
+
+| Where Logveer helps | Where plain `grep` is enough |
+| :--- | :--- |
+| **300 MB – 2 GB logs**: cuts LLM cost by **40–60%** and triage time by **50–77%** (MCP v4: **10/10** found at **\$0.17/hit** vs **8/10** at **\$0.43/hit** without). | **Small logs (< 50 MB / < 200k lines)**: agents can read or `grep` raw files directly; use Logveer only as a pointer. |
+| **Silent & non-keyword faults**: missing callbacks, latency regressions (`20 ms -> 4000 ms`), and numeric drifts (`rssi: -49.9 -> -76.7`) that never print `ERROR`. | **100 MB keyword-rich CI logs**: on 12 real Kubernetes CI pairs (64–155 MB), Logveer showed no measurable benefit over plain `grep` (**9/12** both, **\$0.26 vs \$0.27/hit**). |
+| **Shell-less MCP clients (Claude Desktop)**: opens `.gz`, `.zip`, `.tar.*`, and Android `bugreport.zip` natively without needing shell tools. | **Cross-device silent faults**: comparing two completely different phone chipsets/ROMs remains noisy (2% shared templates). |
+| **Local & redacted by default**: nothing leaves your machine; IPs, emails, tokens, keys, IMEI/IMSI, MACs, and user home paths are scrubbed before reaching the model. | |
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A["Good & Bad Logs<br/>(.log, .gz, .zip, bugreport)"] --> B["Streaming Indexer<br/>& Drain Clustering"]
+    B --> C["Semantic Diff Engine<br/>(OnlyInBad, Drift, Stalls, Divergence)"]
+    C --> D["Local Reversible Redactor<br/>(IP, Email, Keys, Paths)"]
+    D --> E["Budgeted Replies<br/>(MCP Tools / CLI with Line Numbers)"]
 ```
 
-预编译包：`scripts/dist.sh`（macOS 通用）、`scripts/dist_linux.sh`（Linux x86_64 / aarch64 静态 musl）、`scripts/dist.ps1`（Windows）；打 `v*` 标签时 `.github/workflows/release.yml` 自动构建并挂到草稿 Release（附 `SHA256SUMS`）。Homebrew 配方模板在 `packaging/homebrew/`，MCP 目录登记草稿是 `server.json`。
+- **Index once, query in < 1 s**: MCP keeps the last 2 analyses in memory; the CLI shares indexes via a local background daemon (`15m` idle timeout on macOS/Linux).
+- **Large vs. small threshold**: if any input exceeds **200,000 lines or 50 MB**, `overview` advises the agent to query strictly through tools instead of reading raw files.
 
-## 构建
+---
+
+## Install
+
+### Homebrew (macOS / Linux)
 
 ```bash
-export PATH="/opt/homebrew/opt/rustup/bin:$PATH"   # Homebrew rustup
-cargo build --release -p logveer-cli               # 产物：target/release/logveer
+brew install pilafbigking/tap/logveer
 ```
 
-## 用法
+### Claude Desktop (`.mcpb` bundle)
+
+Download `logveer-mcp-<version>.mcpb` from [GitHub Releases](https://github.com/pilafbigking/logveer/releases) and double-click to install. One bundle covers macOS, Linux (`x86_64` / `aarch64`), and Windows (`x64`).
+
+### Shell Script / Cargo / Windows
 
 ```bash
-# 生成一组带已知故障的示例日志
-logveer sample --out /tmp/lf --size-mb 10
+# macOS / Linux prebuilt binary (verifies SHA-256)
+curl -fsSL https://raw.githubusercontent.com/pilafbigking/logveer/main/scripts/install.sh | sh
 
-# 坏日志对比 1 份或多份正常日志（支持 .gz / .zip）
-logveer diff --good /tmp/lf/good0.log --good /tmp/lf/good1.log --bad /tmp/lf/bad.log
-logveer diff ... --json            # 机器可读；加 --all-lines 列出每条差异在坏日志里的全部行号
-logveer diff ... --mute 7,12       # 屏蔽噪音模板
+# From source (Rust 2024 edition)
+cargo install --path crates/logveer-cli
+```
 
-# 选中坏日志的一段，到正常日志里找最相似的区间
-logveer segments --good ... --bad ... --source bad --lines 1200:1240
+Windows prebuilt `.zip` archives are attached to every [Release](https://github.com/pilafbigking/logveer/releases).
 
-# 整机日志（完整 adb logcat）：只对比目标 App 的进程，或只看某些 tag
-logveer diff --good g0.log --good g1.log --bad bad.log --app com.example.app
-logveer diff ... --app auto    # 自动选"每次运行都启动并显示到前台"的 App；不筛选时结果里也会提示它
-logveer diff ... --tag OkHttp,NetworkMonitor   # 也可用 --pid 1234；多个条件取并集
+---
 
-# 读某个文件的若干条（多行堆栈算一条）
-logveer lines --good ... --bad ... --file bad --from 1200 --limit 20
+## Use with AI Agents (MCP)
 
-# 导出单文件 HTML 报告（默认脱敏，可直接发给同事；--no-redact 关闭）
-logveer export --html report.html --good ... --bad ... --app auto
+```bash
+# Claude Code
+claude mcp add logveer -- logveer mcp
 
-# 直接看原始行，不做分析（1 GB 约 0.3 s）
-logveer view big.log --from 7000000 --limit 20
+# Codex CLI
+codex mcp add logveer -- logveer mcp
+```
 
-# 大文件：stderr 打出"行已可读"和分析进度
-logveer diff ... --progress
+For **Cursor**, add to `~/.cursor/mcp.json`:
 
-# 本地脱敏（IP、邮箱、密钥、IMEI/IMSI、MAC、用户名路径）
+```json
+{
+  "mcpServers": {
+    "logveer": { "command": "logveer", "args": ["mcp"] }
+  }
+}
+```
+
+Pair with [`skills/logveer/SKILL.md`](skills/logveer/SKILL.md) for best results. All MCP tools are marked read-only and redact sensitive values by default (`redact: false` disables).
+
+| MCP Tool | CLI Equivalent | Purpose |
+| :--- | :--- | :--- |
+| `overview` | `logveer overview` | File stats, comparability, suggested `--app`/`--domain`, scale hint, and page 1 diffs |
+| `get_clues` | `logveer clues` | Up to 5 ranked regions with surrounding context and matching healthy snippets |
+| `diff` | `logveer page` | Paginated semantic differences (`OnlyInBad`, `NumericDrift`, `slower steps`) |
+| `count` | `logveer count` | Template-level grep across all good/bad files with line numbers |
+| `get_lines` | `logveer lines` / `view` | Read exact raw line ranges (multi-line stack traces grouped as one entry) |
+| `find_similar_segments` | `logveer segments` | Locate the closest matching sequence in another log |
+
+---
+
+## Benchmarks
+
+<p align="center">
+  <img src="docs/assets/benchmarks.svg" alt="Logveer benchmark summary" width="100%"/>
+</p>
+
+| Dataset | Without Logveer | With Logveer (CLI) | With Logveer (MCP) | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Large logs** (300 MB–2 GB, 10 pairs) | 8/10 · \$0.43/hit · 557 s | 8/10 · \$0.27/hit (−39%) · 275 s | **10/10** · **\$0.17/hit** · **130 s** | Semi-synthetic phone logcat; Claude Sonnet A/B |
+| **Mid logs** (20–100 MB, 6 pairs) | 4/6 · \$0.33/hit · 39 s | — | **6/6** · **\$0.20/hit** · **29 s** | Semi-synthetic phone logcat |
+| **Real Kubernetes CI** (64–155 MB, 12 pairs) | 9/12 · \$0.27/hit · 40 s | — | 9/12 · \$0.26/hit · 43 s | No measurable benefit (concurrent e2e noise; `grep` is fast) |
+| **Smaller real cases** (63 cases) | 50/63 (79%) | 55/63 (87%, p ≈ 0.18) | — | Not statistically significant; gains concentrated in bugreports |
+| **CiDiff benchmark** (100 labeled pairs) | CiDiff F1 0.55 · Top-1 6% | **F1 0.542 · Top-1/5/10: 91/97/97%** | — | Median runtime **14 ms** vs LogJuicer 38 ms |
+
+Full methodology, hardware details, and limitations: [`bench/README.md`](bench/README.md).
+
+---
+
+## CLI Usage
+
+```bash
+# Generate synthetic logs with injected faults (TLS error, retry storm, RSSI drift, DNS stall)
+logveer sample --out /tmp/lv --size-mb 10
+
+# Diff a failing log against healthy baselines (supports .gz, .zip, .tar.*, bugreport.zip)
+logveer diff --good /tmp/lv/good0.log --good /tmp/lv/good1.log --bad /tmp/lv/bad.log
+
+# Whole-device Android logcat: isolate one app by process lifetime + system crash/ANR/DNS reports
+logveer diff --good g0.log --good g1.log --bad bad.log --app auto
+```
+
+<details>
+<summary>More CLI commands (clues, segment matching, HTML export, fast raw view, redaction)</summary>
+
+```bash
+# Compact clue pack ready for an AI prompt
+logveer clues --good ok.log --bad failed.log --hint "checkout timeout"
+
+# Find where a bad log slice corresponds in the good log
+logveer segments --good ok.log --bad failed.log --source bad --lines 1200:1240
+
+# Export a redacted, single-file interactive HTML diff report
+logveer export --html report.html --good ok.log --bad failed.log --app auto
+
+# Instant raw line viewer (~0.3 s / 7 MB on 1.1 GB file, no clustering)
+logveer view huge.log --from 7000000 --limit 20
+
+# Standalone local redactor (IPs, emails, keys, IMEI/IMSI, MACs, user paths)
 logveer redact app.log --map
 ```
 
-## 给 Claude Code / Cursor 用（MCP）
+</details>
 
-```bash
-claude mcp add logveer -- /绝对路径/target/release/logveer mcp
-```
+---
 
-Claude Desktop：在 Release 页面下载 `logveer-mcp-<版本>.mcpb` 后打开即可。这一个文件同时支持 macOS、Linux 和 Windows。
+## Documentation & License
 
-工具：
+- [Quick Start & Client Configuration](docs/QUICKSTART.md)
+- [Chinese README (简体中文)](README.zh-CN.md)
+- [Product Spec (`SPEC.md`)](SPEC.md) · [Developer Conventions (`AGENTS.md`)](AGENTS.md) · [Benchmarks (`bench/README.md`)](bench/README.md)
+- [Contributing](CONTRIBUTING.md)
 
-- `overview`：从这里开始。返回各文件概况、可比性、建议筛选的 App、第一页差异，并按大小提示用哪种方式查。
-- `get_clues`：线索包。
-- `diff`：差异分页。
-- `count`：在模板上 grep，好坏两边对照。
-- `get_lines`：按行号读原文。
-- `find_similar_segments`：在另一份日志里找相似的片段。
-- `diff_logs`：旧版 JSON 接口。
-
-给大模型的用法说明在 [`skills/logveer/SKILL.md`](skills/logveer/SKILL.md)。
-
-**大日志与小日志：** 只要有一份文件超过 20 万行或 50 MB，就是大日志。大日志上，大模型应通过 Logveer 的工具查，不要自己读原文。其余都是小日志，大模型直接读、grep 原文，Logveer 只用来指位置和对照。
-
-- 返回内容默认先脱敏，传 `redact: false` 可关闭。
-- 都可传 `filter: {"apps": [...], "pids": [...], "tags": [...]}`，只对比部分进程或 tag。
-- 同一组文件和筛选条件不变时，复用上次的索引。第一次调用要建索引（内置 SSD 上每 GB 约 10–20 s），客户端要求时会报进度。
-- 命令行的 `overview` / `page` / `count` / `clues` / `call` 在 macOS 和 Linux 上共用一份索引：第一次调用会启动一个后台 `logveer` 进程，空闲 15 分钟后自动退出。设 `LOGVEER_NO_DAEMON=1` 可关闭。
-
-**为什么要筛选：** 整机日志里其他 App 的后台活动每次都不一样，不筛选时正常对正常也会报上百条（见 [bench/README.md](bench/README.md)）。
-
-**`--app` 的原理：** 在每份文件里找 Android 的 `Start proc <pid>:<包名>` 行，得到这次运行的进程号，所以录日志要从 App 启动前开始（先强制停止）。找不到会报错，这时改用 `--pid` 或 `--tag`。系统关于这个 App 的报告也会保留，比如 DNS 解析失败、ANR、进程崩溃或被杀。具体条件是：其他进程的行里出现了完整包名，并且 tag 是 `ActivityManager` / `InputDispatcher` / `NetdEventListenerService` / `DropBoxManagerService` / `lowmemorykiller` / `lmkd` 之一，或级别是 E/F。
-
-**行号：** 筛选后结果里的行号仍是原文件的行号。
-
-## 现状
-
-- 测试：`cargo test --workspace`；性能与规格尺寸测试带 `#[ignore]`，用 `--release -- --ignored --nocapture` 跑。
-- 评测：见 [bench/README.md](bench/README.md)。
-- 桌面版已于 2026-12-12 冻结并移出本仓库。
+Licensed under [Apache-2.0](LICENSE) (see [NOTICE](NOTICE)). No file size, file count, or feature limits.

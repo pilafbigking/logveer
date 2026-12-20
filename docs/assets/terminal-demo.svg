@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500" width="1000" height="500" role="img" aria-label="Logveer terminal semantic diff demo">
+  <defs>
+    <clipPath id="termClip">
+      <rect x="2" y="2" width="996" height="496" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <rect x="2" y="2" width="996" height="496" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+
+  <!-- macOS Window Title Bar -->
+  <g clip-path="url(#termClip)">
+    <rect x="2" y="2" width="996" height="40" fill="#161b22"/>
+    <line x1="2" y1="42" x2="998" y2="42" stroke="#30363d" stroke-width="1"/>
+  </g>
+  <circle cx="26" cy="22" r="6.5" fill="#ff5f56"/>
+  <circle cx="48" cy="22" r="6.5" fill="#ffbd2e"/>
+  <circle cx="70" cy="22" r="6.5" fill="#27c93f"/>
+  <text x="500" y="27" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#8b949e">logveer — semantic diff</text>
+
+  <!-- Terminal Output -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13.5">
+    <!-- Command -->
+    <text x="26" y="76" fill="#3fb950">$</text>
+    <text x="44" y="76" fill="#f0f6fc">logveer page --good good0.log --good good1.log --bad bad.log --limit 5</text>
+
+    <!-- First divergence -->
+    <text x="26" y="114" fill="#f97316" font-weight="700">first divergence:</text>
+    <text x="172" y="114" fill="#79c0ff">L25168</text>
+    <text x="232" y="114" fill="#8b949e">01-01 04:44:25.363  1013  1034</text>
+    <text x="488" y="114" fill="#f85149" font-weight="700">E OkHttp</text>
+    <text x="562" y="114" fill="#e6edf3">: tls handshake failed: SSLHandshakeException</text>
+
+    <!-- Header -->
+    <text x="26" y="150" fill="#8b949e">differences 1-4 of 4 (rank id category score good/bad line: pattern):</text>
+
+    <!-- Item 1 -->
+    <rect x="20" y="166" width="960" height="54" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="32" y="188" fill="#f0f6fc" font-weight="700">1.</text>
+    <text x="54" y="188" fill="#8b949e">#9</text>
+    <text x="82" y="188" fill="#f85149" font-weight="700">OnlyInBad</text>
+    <text x="166" y="188" fill="#d2a8ff">41.1</text>
+    <text x="210" y="188" fill="#3fb950">0/1</text>
+    <text x="246" y="188" fill="#79c0ff">L25168</text>
+    <text x="304" y="188" fill="#e6edf3">: tls handshake failed: javax.net.ssl.SSLHandshakeException: certificate expired</text>
+    <text x="54" y="209" fill="#8b949e">at com.android.org.conscrypt.ConscryptEngine.convertException(ConscryptEngine.java:&lt;*&gt;) ...</text>
+
+    <!-- Item 2 -->
+    <text x="32" y="248" fill="#f0f6fc" font-weight="700">2.</text>
+    <text x="54" y="248" fill="#8b949e">#10</text>
+    <text x="88" y="248" fill="#f85149" font-weight="700">OnlyInBad</text>
+    <text x="172" y="248" fill="#d2a8ff">18.0</text>
+    <text x="216" y="248" fill="#f97316">0/39</text>
+    <text x="258" y="248" fill="#79c0ff">L25172</text>
+    <text x="316" y="248" fill="#e6edf3">: retry connect attempt=&lt;*&gt;</text>
+
+    <!-- Item 3 -->
+    <text x="32" y="278" fill="#f0f6fc" font-weight="700">3.</text>
+    <text x="54" y="278" fill="#8b949e">#11</text>
+    <text x="88" y="278" fill="#f85149" font-weight="700">OnlyInBad</text>
+    <text x="172" y="278" fill="#d2a8ff">12.8</text>
+    <text x="216" y="278" fill="#3fb950">0/1</text>
+    <text x="252" y="278" fill="#79c0ff">L25211</text>
+    <text x="310" y="278" fill="#e6edf3">: reconnect scheduled in &lt;*&gt; backoff</text>
+
+    <!-- Item 4 -->
+    <text x="32" y="314" fill="#f0f6fc" font-weight="700">4.</text>
+    <text x="54" y="314" fill="#8b949e">#8</text>
+    <text x="82" y="314" fill="#e3b341" font-weight="700">NumericDrift</text>
+    <text x="192" y="314" fill="#d2a8ff">1.6</text>
+    <text x="228" y="314" fill="#8b949e">3729/2856</text>
+    <text x="312" y="314" fill="#79c0ff">L12648</text>
+    <text x="370" y="314" fill="#e6edf3">: scan result rssi=&lt;*&gt; link_speed=&lt;*&gt; ch=&lt;*&gt;</text>
+    <text x="64" y="336" fill="#e3b341">token 2: mean -49.9 -&gt; -76.7, max -45 -&gt; -45</text>
+
+    <!-- Slower steps -->
+    <line x1="26" y1="360" x2="974" y2="360" stroke="#21262d" stroke-width="1"/>
+    <text x="26" y="388" fill="#38bdf8" font-weight="700">slower steps (top 2 of 2):</text>
+
+    <text x="36" y="416" fill="#79c0ff">L18880-L18881:</text>
+    <text x="160" y="416" fill="#f97316" font-weight="700">20 ms -&gt; 4000 ms (x200.0)</text>
+    <text x="380" y="416" fill="#e6edf3">connect to api.example.com:&lt;*&gt; -&gt; dns resolved in &lt;*&gt;</text>
+
+    <text x="36" y="444" fill="#79c0ff">L18879-L18885:</text>
+    <text x="160" y="444" fill="#e3b341" font-weight="700">1010 ms -&gt; 4220 ms (x4.2)</text>
+    <text x="380" y="444" fill="#e6edf3">frame &lt;*&gt; rendered in &lt;*&gt; -&gt; frame &lt;*&gt; rendered in &lt;*&gt;</text>
+
+    <text x="26" y="476" fill="#6e7681">(next: get_clues with the problem description, or diff offset=5 for more)</text>
+  </g>
+</svg>
