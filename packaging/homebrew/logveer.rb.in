@@ -4,7 +4,6 @@
 class Logveer < Formula
   desc "Compare a failing log with good runs; CLI + MCP server for AI agents"
   homepage "https://github.com/pilafbigking/logveer"
-  version "@VERSION@"
   license "Apache-2.0"
 
   # One universal binary serves both Mac architectures; Homebrew style only allows
