@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/logveer-core", "crates/logveer-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/pilafbigking/logveer"
 authors = ["Logveer contributors"]
 
 [workspace.dependencies]
-logveer-core = { path = "crates/logveer-core", version = "0.1.0" }
+logveer-core = { path = "crates/logveer-core", version = "0.1.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
